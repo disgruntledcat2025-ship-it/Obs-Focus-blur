@@ -1,0 +1,102 @@
+name: Build FocusBlur for OBS
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    name: Compile and package Windows x64 plugin
+    runs-on: windows-2022
+    steps:
+      - name: Checkout FocusBlur repository
+        uses: actions/checkout@v4
+
+      - name: Extract FocusBlur project
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path '.\source' | Out-Null
+          Expand-Archive -LiteralPath '.\source\FocusBlur-source.zip' -DestinationPath '.\project' -Force
+
+      - name: Fetch OBS plugin build support
+        uses: actions/checkout@v4
+        with:
+          repository: obsproject/obs-plugintemplate
+          ref: master
+          path: _obs-plugintemplate
+
+      - name: Prepare OBS build system
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Copy-Item '.\_obs-plugintemplate\cmake' '.\project\cmake' -Recurse -Force
+          $buildspecPath = '.\project\cmake\windows\buildspec.cmake'
+          $buildspec = Get-Content $buildspecPath -Raw
+          $old = 'set(obs-studio_filename "VERSION.zip")'
+          $new = 'set(obs-studio_filename "OBS-Studio-VERSION-Sources.tar.gz")'
+          if (-not $buildspec.Contains($old)) { throw 'Could not patch OBS sources archive filename.' }
+          Set-Content $buildspecPath ($buildspec.Replace($old, $new)) -Encoding utf8
+
+      - name: Download and verify segmentation model
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & '.\project\scripts\Download-Model.ps1'
+
+      - name: Checkout pinned vcpkg
+        uses: actions/checkout@v4
+        with:
+          repository: microsoft/vcpkg
+          ref: 5e414067b97f3bf65f33057b407bc51e56abf413
+          path: vcpkg
+
+      - name: Bootstrap vcpkg
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vcpkgRoot = Join-Path $env:GITHUB_WORKSPACE 'vcpkg'
+          & (Join-Path $vcpkgRoot 'bootstrap-vcpkg.bat') -disableMetrics
+          "VCPKG_ROOT=$vcpkgRoot" >> $env:GITHUB_ENV
+
+      - name: Install OpenCV and ONNX Runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & "$env:VCPKG_ROOT\vcpkg.exe" install --triplet x64-windows --x-manifest-root "$env:GITHUB_WORKSPACE\project"
+
+      - name: Configure FocusBlur
+        shell: pwsh
+        working-directory: project
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake --preset windows-ci-x64
+
+      - name: Compile FocusBlur
+        shell: pwsh
+        working-directory: project
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake --build build_x64 --config Release --parallel
+
+      - name: Install plugin to staging folder
+        shell: pwsh
+        working-directory: project
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake --install build_x64 --config Release --prefix "$PWD\package"
+          $dll = '.\package\focusblur\bin\64bit\focusblur.dll'
+          $model = '.\package\focusblur\data\models\mediapipe_selfie_segmentation_landscape.onnx'
+          if (-not (Test-Path $dll)) { throw "Plugin DLL not found: $dll" }
+          if (-not (Test-Path $model)) { throw "Segmentation model not found: $model" }
+
+      - name: Upload ready-to-install plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: FocusBlur-OBS-Windows-x64
+          path: project/package/focusblur
+          if-no-files-found: error
+          retention-days: 30

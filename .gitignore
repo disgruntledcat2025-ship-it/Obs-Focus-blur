@@ -1,6 +1,0 @@
-*.log
-*.user
-.vs/
-build_*/
-.deps/
-package/
