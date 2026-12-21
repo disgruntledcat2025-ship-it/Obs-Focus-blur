@@ -58,6 +58,11 @@ jobs:
           if ($actual -ne $expected) { throw "Source archive checksum mismatch: $actual" }
           New-Item -ItemType Directory -Force -Path '.\project' | Out-Null
           tar -xf $archivePath -C '.\project'
+          $cmakePath = Join-Path $PWD 'project\CMakeLists.txt'
+          $cmakeContent = Get-Content -LiteralPath $cmakePath -Raw
+          $cmakeContent = $cmakeContent.Replace('NOMINMAX WIN32_LEAN_AND_MEAN', 'NOMINMAX WIN32_LEAN_AND_MEAN _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING')
+          Set-Content -LiteralPath $cmakePath -Value $cmakeContent -Encoding utf8
+          Write-Host 'Applied MSVC C++20 u8path deprecation compatibility define.'
 
       - name: Fetch OBS plugin build support
         uses: actions/checkout@v4
