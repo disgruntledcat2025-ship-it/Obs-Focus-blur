@@ -1,4 +1,5 @@
 name: Build FocusBlur for OBS
+
 on:
   push:
     branches: [main]
@@ -15,18 +16,27 @@ jobs:
       - name: Checkout FocusBlur repository
         uses: actions/checkout@v4
 
-      - name: Extract FocusBlur project
+      - name: Reassemble and extract verified source archive
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path '.\source' | Out-Null
-          Expand-Archive -LiteralPath '.\source\FocusBlur-source.zip' -DestinationPath '.\project' -Force
+          $part1 = Get-Content '.\source\FocusBlur-source.tar.xz.b64.001' -Raw
+          $part2 = Get-Content '.\source\FocusBlur-source.tar.xz.b64.002' -Raw
+          $encoded = ($part1 + $part2) -replace '\s', ''
+          $archive = [Convert]::FromBase64String($encoded)
+          $archivePath = Join-Path $PWD 'source\FocusBlur-source.tar.xz'
+          [IO.File]::WriteAllBytes($archivePath, $archive)
+          $actual = (Get-FileHash -Algorithm SHA256 $archivePath).Hash.ToLowerInvariant()
+          $expected = '88317c39b385a5061f23ee37fae34e95f4223d7cf9abe043d83124192566b6da'
+          if ($actual -ne $expected) { throw "Source archive checksum mismatch: $actual" }
+          New-Item -ItemType Directory -Force -Path '.\project' | Out-Null
+          tar -xf $archivePath -C '.\project'
 
       - name: Fetch OBS plugin build support
         uses: actions/checkout@v4
         with:
           repository: obsproject/obs-plugintemplate
-          ref: master
+          ref: 3e7d7ac3b5342cd7d9b88890b9c70b472d1520fc
           path: _obs-plugintemplate
 
       - name: Prepare OBS build system
@@ -38,8 +48,8 @@ jobs:
           $buildspec = Get-Content $buildspecPath -Raw
           $old = 'set(obs-studio_filename "VERSION.zip")'
           $new = 'set(obs-studio_filename "OBS-Studio-VERSION-Sources.tar.gz")'
-          if (-not $buildspec.Contains($old)) { throw 'Could not patch OBS sources archive filename.' }
-          Set-Content $buildspecPath ($buildspec.Replace($old, $new)) -Encoding utf8
+          if (-not $buildspec.Contains($old)) { throw 'OBS source archive filename patch did not match the pinned build support.' }
+          Set-Content $buildspecPath $buildspec -Encoding utf8
 
       - name: Download and verify segmentation model
         shell: pwsh
