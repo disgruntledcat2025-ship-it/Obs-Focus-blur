@@ -32,24 +32,39 @@ jobs:
           New-Item -ItemType Directory -Force -Path '.\project' | Out-Null
           tar -xf $archivePath -C '.\project'
 
-      - name: Fetch OBS plugin build support
-        uses: actions/checkout@v4
-        with:
-          repository: obsproject/obs-plugintemplate
-          ref: 3e7d7ac3b5342cd7d9b88890b9c70b472d1520fc
-          path: _obs-plugintemplate
-
-      - name: Prepare OBS build system
+      - name: Fetch OBS plugin build support and normalize OBS sources
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+
           Copy-Item '.\_obs-plugintemplate\cmake' '.\project\cmake' -Recurse -Force
-          $buildspecPath = '.\project\cmake\windows\buildspec.cmake'
-          $buildspec = Get-Content $buildspecPath -Raw
-          $old = 'set(obs-studio_filename "VERSION.zip")'
-          $new = 'set(obs-studio_filename "OBS-Studio-VERSION-Sources.tar.gz")'
-          if (-not $buildspec.Contains($old)) { throw 'OBS source archive filename patch did not match the pinned build support.' }
-          Set-Content $buildspecPath $buildspec.Replace($old, $new) -Encoding utf8
+
+          $obsVersion = '33.0.3'
+          $obsUrl = "https://github.com/obsproject/obs-studio/archive/refs/tags/$obsVersion.zip"
+          $obsZip = Join-Path $PWD "obs-studio-$obsVersion.zip"
+          Invoke-WebRequest -Uri $obsUrl -OutFile $obsZip
+
+          $inspect = Join-Path $PWD '_obs-source-check'
+          New-Item -ItemType Directory -Force -Path $inspect | Out-Null
+          Expand-Archive -LiteralPath $obsZip -DestinationPath $inspect -Force
+          $root = Get-ChildItem -LiteralPath $inspect -Directory | Select-Object -First 1
+          if ($null -eq $root -or -not (Test-Path (Join-Path $root.FullName 'CMakeLists.txt'))) {
+            throw 'GitHub OBS source archive has an unexpected layout: top-level CMakeLists.txt not found.'
+          }
+
+          $hash = (Get-FileHash -Algorithm SHA256 $obsZip).Hash.ToLowerInvariant()
+          $dependencyDir = Join-Path $PWD 'project\.deps'
+          New-Item -ItemType Directory -Force -Path $dependencyDir | Out-Null
+          Copy-Item -LiteralPath $obsZip -Destination (Join-Path $dependencyDir "$obsVersion.zip") -Force
+
+          $specPath = Join-Path $PWD 'project\buildspec.json'
+          $spec = Get-Content -LiteralPath $specPath -Raw | ConvertFrom-Json
+          $spec.dependencies.'obs-studio'.baseUrl = 'https://github.com/obsproject/obs-studio/archive/refs/tags'
+          $spec.dependencies.'obs-studio'.hashes.'windows-x64' = $hash
+          $spec | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $specPath -Encoding utf8
+
+          Write-Host "OBS $obsVersion source ZIP verified. SHA256=$hash"
+          Write-Host "Top-level source directory: $($root.Name)"
 
       - name: Download and verify segmentation model
         shell: pwsh
