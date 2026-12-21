@@ -5,16 +5,43 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: focusblur-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
+  actions: write
 
 jobs:
   windows-x64:
     name: Compile and package Windows x64 plugin
-    runs-on: windows-2022
+    runs-on: windows-latest
     steps:
       - name: Checkout FocusBlur repository
         uses: actions/checkout@v4
+
+      - name: Cancel older in-progress builds
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: "build-focusblur.yml",
+              status: "in_progress",
+              per_page: 20
+            });
+            for (const run of data.workflow_runs) {
+              if (run.id !== context.runId) {
+                core.info(`Cancelling obsolete run #${run.run_number} (${run.id})`);
+                await github.rest.actions.cancelWorkflowRun({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  run_id: run.id
+                });
+              }
+            }
 
       - name: Reassemble and extract verified source archive
         shell: pwsh
@@ -78,34 +105,67 @@ jobs:
           $ErrorActionPreference = 'Stop'
           & '.\project\scripts\Download-Model.ps1'
 
-      - name: Checkout pinned vcpkg
-        uses: actions/checkout@v4
+      - name: Cache prebuilt OpenCV and ONNX Runtime
+        uses: actions/cache@v4
         with:
-          repository: microsoft/vcpkg
-          ref: 5e414067b97f3bf65f33057b407bc51e56abf413
-          path: vcpkg
-          fetch-depth: 0
+          path: .deps/prebuilt
+          key: focusblur-prebuilt-${{ runner.os }}-opencv-4.14.0-onnx-1.32.0
 
-      - name: Bootstrap vcpkg
+      - name: Download prebuilt OpenCV and ONNX Runtime
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $vcpkgRoot = Join-Path $env:GITHUB_WORKSPACE 'vcpkg'
-          & (Join-Path $vcpkgRoot 'bootstrap-vcpkg.bat') -disableMetrics
-          "VCPKG_ROOT=$vcpkgRoot" >> $env:GITHUB_ENV
+          $base = Join-Path $PWD '.deps\prebuilt'
+          $downloads = Join-Path $base 'downloads'
+          $opencvRoot = Join-Path $base 'opencv'
+          $onnxRoot = Join-Path $base 'onnxruntime'
+          New-Item -ItemType Directory -Force -Path $downloads, $opencvRoot, $onnxRoot | Out-Null
 
-      - name: Install OpenCV and ONNX Runtime
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          & "$env:VCPKG_ROOT\vcpkg.exe" install --triplet x64-windows --x-manifest-root "$env:GITHUB_WORKSPACE\project"
+          $opencvConfig = Get-ChildItem -Path $opencvRoot -Filter 'OpenCVConfig.cmake' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($null -eq $opencvConfig) {
+            $opencvExe = Join-Path $downloads 'opencv-4.14.0-windows.exe'
+            if (-not (Test-Path $opencvExe)) {
+              Invoke-WebRequest -Uri 'https://github.com/opencv/opencv/releases/download/4.14.0/opencv-4.14.0-windows.exe' -OutFile $opencvExe
+            }
+            $hash = (Get-FileHash -Algorithm SHA256 $opencvExe).Hash.ToLowerInvariant()
+            if ($hash -ne '5f266a8b73bed535962d7e861a6457e32a0dd5f463ad0a7cf8707a135469be63') {
+              throw "OpenCV archive checksum mismatch: $hash"
+            }
+            & 7z x $opencvExe "-o$opencvRoot" -y
+            if ($LASTEXITCODE -ne 0) { throw 'Could not extract the official OpenCV package.' }
+            $opencvConfig = Get-ChildItem -Path $opencvRoot -Filter 'OpenCVConfig.cmake' -File -Recurse | Select-Object -First 1
+          }
+
+          $onnxConfig = Get-ChildItem -Path $onnxRoot -Filter 'onnxruntimeConfig.cmake' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($null -eq $onnxConfig) {
+            $onnxZip = Join-Path $downloads 'onnxruntime-win-x64-1.32.0.zip'
+            if (-not (Test-Path $onnxZip)) {
+              Invoke-WebRequest -Uri 'https://github.com/colmap/colmap/releases/download/deps-onnxruntime-v1.32.0/onnxruntime-win-x64-1.32.0.zip' -OutFile $onnxZip
+            }
+            $hash = (Get-FileHash -Algorithm SHA256 $onnxZip).Hash.ToLowerInvariant()
+            if ($hash -ne '5fcb4251a7ab1fd5b9550f3f70985c05eec02927343a3a937d5a78fd7fea5c9d') {
+              throw "ONNX Runtime archive checksum mismatch: $hash"
+            }
+            Expand-Archive -LiteralPath $onnxZip -DestinationPath $onnxRoot -Force
+            $onnxConfig = Get-ChildItem -Path $onnxRoot -Filter 'onnxruntimeConfig.cmake' -File -Recurse | Select-Object -First 1
+          }
+
+          if ($null -eq $opencvConfig) { throw 'OpenCVConfig.cmake was not found after extraction.' }
+          if ($null -eq $onnxConfig) { throw 'onnxruntimeConfig.cmake was not found after extraction.' }
+
+          "OpenCV_DIR=$($opencvConfig.DirectoryName)" >> $env:GITHUB_ENV
+          "onnxruntime_DIR=$($onnxConfig.DirectoryName)" >> $env:GITHUB_ENV
+          "OPENCV_ROOT=$opencvRoot" >> $env:GITHUB_ENV
+          "ONNXRUNTIME_ROOT=$onnxRoot" >> $env:GITHUB_ENV
+          Write-Host "Using prebuilt OpenCV from $($opencvConfig.DirectoryName)"
+          Write-Host "Using prebuilt ONNX Runtime from $($onnxConfig.DirectoryName)"
 
       - name: Configure FocusBlur
         shell: pwsh
         working-directory: project
         run: |
           $ErrorActionPreference = 'Stop'
-          cmake --preset windows-ci-x64
+          cmake -S . -B build_x64 -G "Visual Studio 19 2027" -A x64 "-DOpenCV_DIR=$env:OpenCV_DIR" "-Donnxruntime_DIR=$env:onnxruntime_DIR"
 
       - name: Compile FocusBlur
         shell: pwsh
@@ -120,10 +180,28 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           cmake --install build_x64 --config Release --prefix "$PWD\package"
-          $dll = '.\package\focusblur\bin\64bit\focusblur.dll'
-          $model = '.\package\focusblur\data\models\mediapipe_selfie_segmentation_landscape.onnx'
-          if (-not (Test-Path $dll)) { throw "Plugin DLL not found: $dll" }
+          $bin = Join-Path $PWD 'package\focusblur\bin\64bit'
+          New-Item -ItemType Directory -Force -Path $bin | Out-Null
+
+          $onnxDlls = Get-ChildItem -Path $env:ONNXRUNTIME_ROOT -Filter '*.dll' -File -Recurse
+          foreach ($file in $onnxDlls) { Copy-Item $file.FullName $bin -Force }
+
+          $opencvDlls = Get-ChildItem -Path $env:OPENCV_ROOT -Filter 'opencv_world*.dll' -File -Recurse
+          foreach ($file in $opencvDlls) { Copy-Item $file.FullName $bin -Force }
+
+          $required = @(
+            (Join-Path $bin 'focusblur.dll'),
+            (Join-Path $bin 'onnxruntime.dll'),
+            (Join-Path $bin 'mediapipe_selfie_segmentation_landscape.onnx')
+          )
+          if (-not (Test-Path $required[0])) { throw "Plugin DLL not found: $($required[0])" }
+          if (-not (Test-Path $required[1])) { throw "ONNX Runtime DLL not found: $($required[1])" }
+
+          $model = Join-Path $PWD 'package\focusblur\data\models\mediapipe_selfie_segmentation_landscape.onnx'
           if (-not (Test-Path $model)) { throw "Segmentation model not found: $model" }
+
+          $opencvRuntime = Get-ChildItem -Path $bin -Filter 'opencv_world*.dll' -File
+          if ($opencvRuntime.Count -eq 0) { throw 'OpenCV runtime DLL was not staged.' }
 
       - name: Upload ready-to-install plugin
         uses: actions/upload-artifact@v4
