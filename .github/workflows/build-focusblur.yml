@@ -49,7 +49,7 @@ jobs:
           $old = 'set(obs-studio_filename "VERSION.zip")'
           $new = 'set(obs-studio_filename "OBS-Studio-VERSION-Sources.tar.gz")'
           if (-not $buildspec.Contains($old)) { throw 'OBS source archive filename patch did not match the pinned build support.' }
-          Set-Content $buildspecPath $buildspec -Encoding utf8
+          Set-Content $buildspecPath $buildspec.Replace($old, $new) -Encoding utf8
 
       - name: Download and verify segmentation model
         shell: pwsh
@@ -63,6 +63,7 @@ jobs:
           repository: microsoft/vcpkg
           ref: 5e414067b97f3bf65f33057b407bc51e56abf413
           path: vcpkg
+          fetch-depth: 0
 
       - name: Bootstrap vcpkg
         shell: pwsh
