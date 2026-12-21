@@ -32,11 +32,17 @@ jobs:
           New-Item -ItemType Directory -Force -Path '.\project' | Out-Null
           tar -xf $archivePath -C '.\project'
 
-      - name: Fetch OBS plugin build support and normalize OBS sources
+      - name: Fetch OBS plugin build support
+        uses: actions/checkout@v4
+        with:
+          repository: obsproject/obs-plugintemplate
+          ref: 3e7d7ac3b5342cd7d9b88890b9c70b472d1520fc
+          path: _obs-plugintemplate
+
+      - name: Fetch OBS source archive and prepare build system
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-
           Copy-Item '.\_obs-plugintemplate\cmake' '.\project\cmake' -Recurse -Force
 
           $obsVersion = '33.0.3'
