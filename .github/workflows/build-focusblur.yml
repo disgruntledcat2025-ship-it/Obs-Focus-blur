@@ -16,7 +16,7 @@ permissions:
 jobs:
   windows-x64:
     name: Compile and package Windows x64 plugin
-    runs-on: windows-latest
+    runs-on: windows-2025-vs2026
     steps:
       - name: Checkout FocusBlur repository
         uses: actions/checkout@v4
@@ -136,9 +136,8 @@ jobs:
             $opencvConfig = Get-ChildItem -Path $opencvRoot -Filter 'OpenCVConfig.cmake' -File -Recurse | Select-Object -First 1
           }
 
-          $onnxConfig = Get-ChildItem -Path $onnxRoot -Filter 'onnxruntimeConfig.cmake' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($null -eq $onnxConfig) {
-            $onnxZip = Join-Path $downloads 'onnxruntime-win-x64-1.32.0.zip'
+          $onnxZip = Join-Path $downloads 'onnxruntime-win-x64-1.32.0.zip'
+          if (-not (Test-Path (Join-Path $onnxRoot 'onnxruntime.lib'))) {
             if (-not (Test-Path $onnxZip)) {
               Invoke-WebRequest -Uri 'https://github.com/colmap/colmap/releases/download/deps-onnxruntime-v1.32.0/onnxruntime-win-x64-1.32.0.zip' -OutFile $onnxZip
             }
@@ -147,25 +146,47 @@ jobs:
               throw "ONNX Runtime archive checksum mismatch: $hash"
             }
             Expand-Archive -LiteralPath $onnxZip -DestinationPath $onnxRoot -Force
-            $onnxConfig = Get-ChildItem -Path $onnxRoot -Filter 'onnxruntimeConfig.cmake' -File -Recurse | Select-Object -First 1
           }
 
+          $ortHeader = Get-ChildItem -Path $onnxRoot -Filter 'onnxruntime_cxx_api.h' -File -Recurse | Select-Object -First 1
+          $ortLib = Get-ChildItem -Path $onnxRoot -Filter 'onnxruntime.lib' -File -Recurse | Select-Object -First 1
+          $ortDll = Get-ChildItem -Path $onnxRoot -Filter 'onnxruntime.dll' -File -Recurse | Select-Object -First 1
+          if ($null -eq $ortHeader -or $null -eq $ortLib -or $null -eq $ortDll) {
+            throw 'ONNX Runtime package is missing its C++ header, import library, or runtime DLL.'
+          }
           if ($null -eq $opencvConfig) { throw 'OpenCVConfig.cmake was not found after extraction.' }
-          if ($null -eq $onnxConfig) { throw 'onnxruntimeConfig.cmake was not found after extraction.' }
 
+          $ortConfigDir = Join-Path $base 'onnxruntime-cmake'
+          New-Item -ItemType Directory -Force -Path $ortConfigDir | Out-Null
+          $includePath = $ortHeader.DirectoryName.Replace('\', '/')
+          $libPath = $ortLib.FullName.Replace('\', '/')
+          $dllPath = $ortDll.FullName.Replace('\', '/')
+          $configContent = @"
+          if(NOT TARGET onnxruntime::onnxruntime)
+            add_library(onnxruntime::onnxruntime SHARED IMPORTED GLOBAL)
+            set_target_properties(onnxruntime::onnxruntime PROPERTIES
+              IMPORTED_IMPLIB "$libPath"
+              IMPORTED_LOCATION "$dllPath"
+              INTERFACE_INCLUDE_DIRECTORIES "$includePath"
+            )
+          endif()
+          "@
+          Set-Content -LiteralPath (Join-Path $ortConfigDir 'onnxruntimeConfig.cmake') -Value $configContent -Encoding utf8
+
+          $ortActualRoot = Split-Path $ortLib.DirectoryName -Parent
           "OpenCV_DIR=$($opencvConfig.DirectoryName)" >> $env:GITHUB_ENV
-          "onnxruntime_DIR=$($onnxConfig.DirectoryName)" >> $env:GITHUB_ENV
+          "onnxruntime_DIR=$ortConfigDir" >> $env:GITHUB_ENV
           "OPENCV_ROOT=$opencvRoot" >> $env:GITHUB_ENV
-          "ONNXRUNTIME_ROOT=$onnxRoot" >> $env:GITHUB_ENV
+          "ONNXRUNTIME_ROOT=$ortActualRoot" >> $env:GITHUB_ENV
           Write-Host "Using prebuilt OpenCV from $($opencvConfig.DirectoryName)"
-          Write-Host "Using prebuilt ONNX Runtime from $($onnxConfig.DirectoryName)"
+          Write-Host "Using prebuilt ONNX Runtime from $ortActualRoot"
 
       - name: Configure FocusBlur
         shell: pwsh
         working-directory: project
         run: |
           $ErrorActionPreference = 'Stop'
-          cmake -S . -B build_x64 -G "Visual Studio 19 2027" -A x64 "-DOpenCV_DIR=$env:OpenCV_DIR" "-Donnxruntime_DIR=$env:onnxruntime_DIR"
+          cmake -S . -B build_x64 -G "Visual Studio 18 2026" -A x64 "-DOpenCV_DIR=$env:OpenCV_DIR" "-Donnxruntime_DIR=$env:onnxruntime_DIR"
 
       - name: Compile FocusBlur
         shell: pwsh
