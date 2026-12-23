@@ -120,17 +120,6 @@ jobs:
           $cpp = [regex]::Replace($cpp, $sessionPattern, $newSession.Trim(), 1)
           if ($cpp -notmatch 'OrtSessionOptionsAppendExecutionProvider_DML') { throw 'Could not apply DirectML session setup.' }
 
-          $oldProcessStart = @'
-              cv::Mat original;
-              if (!frameToBgr(*frame, original)) {
-                  if (!logged_unsupported_format_) {
-                      blog(LOG_WARNING, "[FocusBlur] Unsupported camera pixel format (%d); choose NV12, I420, YUY2 or BGRA in the OBS camera source.",
-                           static_cast<int>(frame->format));
-                      logged_unsupported_format_ = true;
-                  }
-                  return frame;
-              }
-          '@
           $newProcessStart = @'
               cv::Mat fullResolution;
               if (!frameToBgr(*frame, fullResolution)) {
@@ -167,15 +156,14 @@ jobs:
                   return bgrToFrame(restored, *frame);
               };
           '@
-          $oldProcessStart = $oldProcessStart -replace '(?m)^ {10}', ''
           $newProcessStart = $newProcessStart -replace '(?m)^ {10}', ''
-          if (-not $cpp.Contains($oldProcessStart)) { throw 'Could not find camera frame conversion block.' }
-          $cpp = $cpp.Replace($oldProcessStart, $newProcessStart)
+          $processPattern = 'cv::Mat original;\s*if \(!frameToBgr\(\*frame, original\)\) \{[\s\S]*?return frame;\s*\}'
+          $cpp = [regex]::Replace($cpp, $processPattern, $newProcessStart.Trim(), 1)
+          if ($cpp -notmatch 'processingScale') { throw 'Could not apply 720p frame processing optimization.' }
 
-          $cpp = $cpp.Replace('        bgrToFrame(original, *frame);', '        writeProcessedFrame(original);')
-          $cpp = $cpp.Replace('        bgrToFrame(result, *frame)', '        writeProcessedFrame(result)')
+          $cpp = [regex]::Replace($cpp, '(?m)^\s*bgrToFrame\(original, \*frame\);', '        writeProcessedFrame(original);', 1)
+          $cpp = [regex]::Replace($cpp, '(?m)^\s*bgrToFrame\(result, \*frame\)', '        writeProcessedFrame(result)', 1)
 
-          if (-not $cpp.Contains('processingScale')) { throw '720p processing optimization was not applied.' }
           if (-not $cpp.Contains('OrtSessionOptionsAppendExecutionProvider_DML')) { throw 'DirectML provider setup was not applied.' }
 
           $main = $main.Replace('obs_data_set_default_int(settings, "inference_fps", 15);',
