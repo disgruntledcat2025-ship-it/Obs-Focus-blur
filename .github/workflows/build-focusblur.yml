@@ -64,117 +64,17 @@ jobs:
           Set-Content -LiteralPath $cmakePath -Value $cmakeContent -Encoding utf8
           Write-Host 'Applied MSVC C++20 u8path deprecation compatibility define.'
 
-      - name: Enable AMD DirectML and tune frame processing
+      - name: Set up Python for source optimization
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Optimize FocusBlur for AMD iGPU and laptop CPU
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $cppPath = '.\project\src\focus_blur_filter.cpp'
-          $mainPath = '.\project\src\plugin-main.cpp'
-          $cpp = Get-Content -LiteralPath $cppPath -Raw
-          $main = Get-Content -LiteralPath $mainPath -Raw
-
-          if ($cpp -notmatch '#include <dml_provider_factory.h>') {
-            $cpp = $cpp.Replace('#include <obs-module.h>', '#include <obs-module.h>' + [Environment]::NewLine + '#include <dml_provider_factory.h>')
-          }
-
-          $newSession = @'
-                  bool usingDirectML = false;
-                  std::string directMLFailure;
-
-                  Ort::SessionOptions gpuOptions;
-                  gpuOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-                  gpuOptions.DisableMemPattern();
-                  gpuOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
-
-                  OrtStatus *dmlStatus = OrtSessionOptionsAppendExecutionProvider_DML(gpuOptions, 0);
-                  if (dmlStatus) {
-                      directMLFailure = Ort::GetApi().GetErrorMessage(dmlStatus);
-                      Ort::GetApi().ReleaseStatus(dmlStatus);
-                  } else {
-                      try {
-                          session_ = std::make_unique<Ort::Session>(
-                              env_, std::filesystem::u8path(path).c_str(), gpuOptions);
-                          usingDirectML = true;
-                      } catch (const std::exception &e) {
-                          directMLFailure = e.what();
-                          session_.reset();
-                      }
-                  }
-
-                  if (!session_) {
-                      blog(LOG_WARNING, "[FocusBlur] DirectML GPU unavailable; switching to CPU: %s",
-                           directMLFailure.empty() ? "provider initialization failed" : directMLFailure.c_str());
-                      Ort::SessionOptions cpuOptions;
-                      cpuOptions.SetIntraOpNumThreads(2);
-                      cpuOptions.SetInterOpNumThreads(1);
-                      cpuOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-                      session_ = std::make_unique<Ort::Session>(
-                          env_, std::filesystem::u8path(path).c_str(), cpuOptions);
-                      blog(LOG_INFO, "[FocusBlur] Inference backend: CPU fallback");
-                  } else {
-                      blog(LOG_INFO, "[FocusBlur] Inference backend: DirectML GPU adapter 0");
-                  }
-          '@
-          $newSession = $newSession -replace '(?m)^ {10}', ''
-          $sessionPattern = 'Ort::SessionOptions options;\s*options\.SetIntraOpNumThreads\(2\);\s*options\.SetInterOpNumThreads\(1\);\s*options\.SetGraphOptimizationLevel\(GraphOptimizationLevel::ORT_ENABLE_ALL\);\s*session_ = std::make_unique<Ort::Session>\(env_, std::filesystem::u8path\(path\)\.c_str\(\), options\);'
-          $cpp = [regex]::Replace($cpp, $sessionPattern, $newSession.Trim(), 1)
-          if ($cpp -notmatch 'OrtSessionOptionsAppendExecutionProvider_DML') { throw 'Could not apply DirectML session setup.' }
-
-          $newProcessStart = @'
-              cv::Mat fullResolution;
-              if (!frameToBgr(*frame, fullResolution)) {
-                  if (!logged_unsupported_format_) {
-                      blog(LOG_WARNING, "[FocusBlur] Unsupported camera pixel format (%d); choose NV12, I420, YUY2 or BGRA in the OBS camera source.",
-                           static_cast<int>(frame->format));
-                      logged_unsupported_format_ = true;
-                  }
-                  return frame;
-              }
-
-              // Match the 1280x720 OBS canvas. Processing 2560x1440 adds four
-              // times the pixel work without increasing the final stream detail.
-              const double processingScale = std::min({
-                  1.0,
-                  1280.0 / static_cast<double>(fullResolution.cols),
-                  720.0 / static_cast<double>(fullResolution.rows)
-              });
-              cv::Mat original;
-              if (processingScale < 0.999) {
-                  const cv::Size workSize(
-                      std::max(2, static_cast<int>(std::round(fullResolution.cols * processingScale))),
-                      std::max(2, static_cast<int>(std::round(fullResolution.rows * processingScale))));
-                  cv::resize(fullResolution, original, workSize, 0.0, 0.0, cv::INTER_AREA);
-              } else {
-                  original = fullResolution;
-              }
-
-              auto writeProcessedFrame = [&](const cv::Mat &processed) {
-                  if (processed.size() == fullResolution.size())
-                      return bgrToFrame(processed, *frame);
-                  cv::Mat restored;
-                  cv::resize(processed, restored, fullResolution.size(), 0.0, 0.0, cv::INTER_LINEAR);
-                  return bgrToFrame(restored, *frame);
-              };
-          '@
-          $newProcessStart = $newProcessStart -replace '(?m)^ {10}', ''
-          $processPattern = 'cv::Mat original;\s*if \(!frameToBgr\(\*frame, original\)\) \{[\s\S]*?return frame;\s*\}'
-          $cpp = [regex]::Replace($cpp, $processPattern, $newProcessStart.Trim(), 1)
-          if ($cpp -notmatch 'processingScale') { throw 'Could not apply 720p frame processing optimization.' }
-
-          $cpp = [regex]::Replace($cpp, '(?m)^\s*bgrToFrame\(original, \*frame\);', '        writeProcessedFrame(original);', 1)
-          $cpp = [regex]::Replace($cpp, '(?m)^\s*bgrToFrame\(result, \*frame\)', '        writeProcessedFrame(result)', 1)
-
-          $cpp = $cpp.Replace('if (!bgrToFrame(result, *frame)) {', 'if (!writeProcessedFrame(result)) {')
-          if (-not $cpp.Contains('OrtSessionOptionsAppendExecutionProvider_DML')) { throw 'DirectML provider setup was not applied.' }
-
-          $main = $main.Replace('obs_data_set_default_int(settings, "inference_fps", 15);',
-                                'obs_data_set_default_int(settings, "inference_fps", 10);')
-          $main = $main.Replace('obs_properties_add_int_slider(props, "inference_fps", obs_module_text("FocusBlur.InferenceFPS"), 1, 30, 1);',
-                                'obs_properties_add_int_slider(props, "inference_fps", obs_module_text("FocusBlur.InferenceFPS"), 1, 15, 1);')
-
-          Set-Content -LiteralPath $cppPath -Value $cpp -Encoding utf8
-          Set-Content -LiteralPath $mainPath -Value $main -Encoding utf8
-          Write-Host 'Enabled DirectML GPU inference with automatic CPU fallback and 720p frame processing.'
+          python -m py_compile .\scripts\optimize_focusblur.py
+          python .\scripts\optimize_focusblur.py --project-dir .\project
 
       - name: Set localized FocusBlur filter name
         shell: pwsh
@@ -273,7 +173,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .deps/prebuilt
-          key: focusblur-prebuilt-${{ runner.os }}-opencv-4.14.0-onnx-1.24.4-directml-cpu-dml-nuget
+          key: focusblur-prebuilt-${{ runner.os }}-opencv-4.14.0-onnx-1.24.4-directml-headers-only
 
       - name: Download prebuilt OpenCV and ONNX Runtime with DirectML
         shell: pwsh
@@ -333,35 +233,22 @@ jobs:
           Expand-Nupkg $directMlNupkg $directMlRoot
 
           $cpuInclude = Join-Path $cpuRoot 'build\native\include'
-          $dmlInclude = Join-Path $dmlRoot 'build\native\include'
           $dmlNative = Join-Path $dmlRoot 'runtimes\win-x64\native'
           $directMlNative = Join-Path $directMlRoot 'bin\x64-win'
-          $directMlInclude = Join-Path $directMlRoot 'include'
 
           $requiredInputs = @(
             (Join-Path $cpuInclude 'onnxruntime_cxx_api.h'),
             (Join-Path $cpuInclude 'onnxruntime_c_api.h'),
-            (Join-Path $dmlInclude 'dml_provider_factory.h'),
             (Join-Path $dmlNative 'onnxruntime.dll'),
-            (Join-Path $directMlNative 'DirectML.dll'),
-            (Join-Path $directMlInclude 'DirectML.h')
+            (Join-Path $directMlNative 'DirectML.dll')
           )
           foreach ($file in $requiredInputs) {
             if (-not (Test-Path -LiteralPath $file)) { throw "Required DirectML build file is missing: $file" }
           }
-
-          # Isolate the DML provider header so it includes the matching CPU API headers.
-          $dmlGeneratedInclude = Join-Path $base 'onnxruntime-dml-generated-include'
-          if (Test-Path -LiteralPath $dmlGeneratedInclude) {
-            Remove-Item -LiteralPath $dmlGeneratedInclude -Recurse -Force
-          }
-          New-Item -ItemType Directory -Force -Path $dmlGeneratedInclude | Out-Null
-          Copy-Item -LiteralPath (Join-Path $dmlInclude 'dml_provider_factory.h') -Destination (Join-Path $dmlGeneratedInclude 'dml_provider_factory.h') -Force
           if ($null -eq $opencvConfig) { throw 'OpenCVConfig.cmake was not found after extraction.' }
 
-          # The CPU and DirectML NuGet packages share the same ORT C++ ABI,
-          # but only the DirectML DLL exports the DML provider entry point.
-          # Generate a matching import library for the exact exports we use.
+          # Generate an import library for the DirectML export without including
+          # the DML provider header (it duplicates the ONNX Runtime C API types).
           $defFile = Join-Path $PWD 'scripts\onnxruntime-directml.def'
           $importLib = Join-Path $base 'onnxruntime-directml.lib'
           if (-not (Test-Path -LiteralPath $defFile)) { throw "DirectML import definition is missing: $defFile" }
@@ -387,18 +274,15 @@ jobs:
           $ortConfigDir = Join-Path $base 'onnxruntime-cmake'
           New-Item -ItemType Directory -Force -Path $ortConfigDir | Out-Null
           $includePath = $cpuInclude.Replace('\', '/')
-          $dmlGeneratedIncludePath = $dmlGeneratedInclude.Replace('\', '/')
-          $directMlIncludePath = $directMlInclude.Replace('\', '/')
           $libPath = $importLib.Replace('\', '/')
           $dllPath = (Join-Path $dmlNative 'onnxruntime.dll').Replace('\', '/')
-          $includePaths = "$includePath;$dmlGeneratedIncludePath;$directMlIncludePath"
           $configContent = @"
           if(NOT TARGET onnxruntime::onnxruntime)
             add_library(onnxruntime::onnxruntime SHARED IMPORTED GLOBAL)
             set_target_properties(onnxruntime::onnxruntime PROPERTIES
               IMPORTED_IMPLIB "$libPath"
               IMPORTED_LOCATION "$dllPath"
-              INTERFACE_INCLUDE_DIRECTORIES "$includePaths"
+              INTERFACE_INCLUDE_DIRECTORIES "$includePath"
             )
           endif()
           "@
@@ -411,7 +295,7 @@ jobs:
           "ONNXRUNTIME_RUNTIME_DIR=$dmlNative" >> $env:GITHUB_ENV
           "DIRECTML_RUNTIME_DLL=$(Join-Path $directMlNative 'DirectML.dll')" >> $env:GITHUB_ENV
           Write-Host "OpenCV: $($opencvConfig.DirectoryName)"
-          Write-Host "ONNX Runtime 1.24.4 headers/import library: $cpuRoot"
+          Write-Host "ONNX Runtime 1.24.4 headers: $cpuRoot"
           Write-Host "ONNX Runtime 1.24.4 DirectML runtime: $dmlNative"
           Write-Host "DirectML SDK runtime: $directMlNative"
 
@@ -535,6 +419,7 @@ jobs:
 
             foreach ($relative in @(
               'onnxruntime.dll',
+              'DirectML.dll',
               'opencv_world4140.dll',
               'w32-pthreads.dll',
               'data\models\mediapipe_selfie_segmentation_landscape.onnx',
@@ -588,6 +473,7 @@ jobs:
               foreach ($relative in @(
                 'focusblur.dll',
                 'onnxruntime.dll',
+                'DirectML.dll',
                 'opencv_world4140.dll',
                 'w32-pthreads.dll',
                 'data\models\mediapipe_selfie_segmentation_landscape.onnx',
