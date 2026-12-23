@@ -200,35 +200,130 @@ jobs:
           $ErrorActionPreference = 'Stop'
           cmake --build build_x64 --config Release --parallel
 
-      - name: Install plugin to staging folder
+      - name: Package OBS 33+ plugin and installer
         shell: pwsh
         working-directory: project
         run: |
           $ErrorActionPreference = 'Stop'
           cmake --install build_x64 --config Release --prefix "$PWD\package"
-          $bin = Join-Path $PWD 'package\focusblur\bin\64bit'
-          New-Item -ItemType Directory -Force -Path $bin | Out-Null
+          $bundle = Join-Path $PWD 'package\focusblur'
+          $legacyBin = Join-Path $bundle 'bin\64bit'
+          if (-not (Test-Path (Join-Path $legacyBin 'focusblur.dll'))) { throw 'Compiled FocusBlur DLL is missing.' }
 
-          $onnxDlls = Get-ChildItem -Path $env:ONNXRUNTIME_ROOT -Filter '*.dll' -File -Recurse
-          foreach ($file in $onnxDlls) { Copy-Item $file.FullName $bin -Force }
-
-          $opencvDlls = Get-ChildItem -Path $env:OPENCV_ROOT -Filter 'opencv_world*.dll' -File -Recurse
-          foreach ($file in $opencvDlls) { Copy-Item $file.FullName $bin -Force }
+          # OBS Studio 33+ requires the module DLL directly beside the data folder.
+          $runtimeNames = @('focusblur.dll','onnxruntime.dll','onnxruntime_providers_shared.dll','opencv_world4140.dll','w32-pthreads.dll')
+          foreach ($name in $runtimeNames) {
+            $source = Join-Path $legacyBin $name
+            if (-not (Test-Path $source)) { throw "Required runtime file is missing: $name" }
+            Copy-Item -LiteralPath $source -Destination $bundle -Force
+          }
+          Remove-Item -LiteralPath (Join-Path $bundle 'bin') -Recurse -Force
+          $unexpected = @('obs.dll','opencv_world4140d.dll')
+          foreach ($name in $unexpected) {
+            $path = Join-Path $bundle $name
+            if (Test-Path $path) { Remove-Item -LiteralPath $path -Force }
+          }
 
           $required = @(
-            (Join-Path $bin 'focusblur.dll'),
-            (Join-Path $bin 'onnxruntime.dll'),
-            (Join-Path $bin 'mediapipe_selfie_segmentation_landscape.onnx')
+            (Join-Path $bundle 'focusblur.dll'),
+            (Join-Path $bundle 'onnxruntime.dll'),
+            (Join-Path $bundle 'opencv_world4140.dll'),
+            (Join-Path $bundle 'data\models\mediapipe_selfie_segmentation_landscape.onnx'),
+            (Join-Path $bundle 'data\locale\ru-RU.ini')
           )
-          if (-not (Test-Path $required[0])) { throw "Plugin DLL not found: $($required[0])" }
-          if (-not (Test-Path $required[1])) { throw "ONNX Runtime DLL not found: $($required[1])" }
+          foreach ($path in $required) { if (-not (Test-Path $path)) { throw "Package verification failed: $path" } }
 
-          $model = Join-Path $PWD 'package\focusblur\data\models\mediapipe_selfie_segmentation_landscape.onnx'
-          if (-not (Test-Path $model)) { throw "Segmentation model not found: $model" }
+          $installBat = @'
+          @echo off
+          setlocal EnableExtensions
+          cd /d "%~dp0"
+          title FocusBlur - OBS installer
+          if not exist "%~dp0focusblur.dll" (
+            echo ERROR: focusblur.dll is missing. Extract the entire ZIP first.
+            pause
+            exit /b 1
+          )
+          if not exist "%~dp0data\models\mediapipe_selfie_segmentation_landscape.onnx" (
+            echo ERROR: AI model is missing. Extract the entire ZIP first.
+            pause
+            exit /b 1
+          )
+          tasklist /FI "IMAGENAME eq obs64.exe" 2>NUL | find /I "obs64.exe" >NUL
+          if not errorlevel 1 (
+            echo Close OBS Studio completely, then run Install.bat again.
+            pause
+            exit /b 1
+          )
+          fltmc >NUL 2>&1
+          if errorlevel 1 (
+            echo Requesting administrator permission...
+            powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '%~f0' -Verb RunAs -ArgumentList 'elevated'"
+            exit /b
+          )
+          set "DEST=%ProgramData%\obs-studio\plugins\focusblur"
+          if not exist "%DEST%" mkdir "%DEST%"
+          if errorlevel 1 goto failed
+          robocopy "%~dp0" "%DEST%" /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NC /NS /XF Install.bat Uninstall.bat README.txt >NUL
+          if errorlevel 8 goto failed
+          if not exist "%DEST%\focusblur.dll" goto failed
+          if not exist "%DEST%\data\models\mediapipe_selfie_segmentation_landscape.onnx" goto failed
+          echo.
+          echo FocusBlur installed successfully.
+          echo Location: %DEST%
+          echo Start OBS and check Tools ^> Plugin Manager.
+          echo Add it to your webcam in Filters ^> +.
+          echo.
+          pause
+          exit /b 0
+          :failed
+          echo Installation failed. Check permissions and try again as administrator.
+          echo Target: %DEST%
+          pause
+          exit /b 1
+          '@
+          $uninstallBat = @'
+          @echo off
+          setlocal
+          title FocusBlur - OBS uninstaller
+          tasklist /FI "IMAGENAME eq obs64.exe" 2>NUL | find /I "obs64.exe" >NUL
+          if not errorlevel 1 (
+            echo Close OBS Studio before uninstalling FocusBlur.
+            pause
+            exit /b 1
+          )
+          fltmc >NUL 2>&1
+          if errorlevel 1 (
+            powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+            exit /b
+          )
+          if exist "%ProgramData%\obs-studio\plugins\focusblur" rmdir /S /Q "%ProgramData%\obs-studio\plugins\focusblur"
+          echo FocusBlur removed.
+          pause
+          '@
+          $readme = @'
+          FocusBlur for OBS Studio 33+ (Windows x64)
 
-          $opencvRuntime = Get-ChildItem -Path $bin -Filter 'opencv_world*.dll' -File
-          if ($opencvRuntime.Count -eq 0) { throw 'OpenCV runtime DLL was not staged.' }
+          INSTALL
+          1. Close OBS Studio completely.
+          2. Extract this ZIP to a normal folder.
+          3. Run Install.bat and approve the administrator prompt.
+          4. Start OBS. Open Tools > Plugin Manager and confirm FocusBlur is listed.
+          5. Right-click your webcam source > Filters > + > FocusBlur — размытие фона.
 
+          OBS 33+ location:
+          C:\ProgramData\obs-studio\plugins\focusblur\focusblur.dll
+          C:\ProgramData\obs-studio\plugins\focusblur\data\...
+
+          For portable OBS, place this entire folder under <OBS folder>\plugins\focusblur.
+          The DLL must be directly beside the data folder (no bin\64bit folder).
+
+          Target: OBS Studio 33.0.3, Windows x64.
+          '@
+          Set-Content -LiteralPath (Join-Path $bundle 'Install.bat') -Value $installBat -Encoding ascii
+          Set-Content -LiteralPath (Join-Path $bundle 'Uninstall.bat') -Value $uninstallBat -Encoding ascii
+          Set-Content -LiteralPath (Join-Path $bundle 'README.txt') -Value $readme -Encoding utf8
+          Write-Host 'Verified OBS 33+ flat plugin layout and generated installer.'
+      
       - name: Upload ready-to-install plugin
         uses: actions/upload-artifact@v4
         with:
