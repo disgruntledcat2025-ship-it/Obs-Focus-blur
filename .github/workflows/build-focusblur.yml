@@ -253,81 +253,123 @@ jobs:
 
           $installBat = @'
           @echo off
-          setlocal EnableExtensions
+          setlocal
           cd /d "%~dp0"
-          title FocusBlur - OBS installer
-          set "SRC=%~dp0"
-
-          if not exist "%SRC%focusblur.dll" (
-            echo.
-            echo ERROR: focusblur.dll is not in this folder.
-            echo This usually happens when Install.bat is run from inside the ZIP
-            echo or when only Install.bat was extracted.
-            echo.
-            echo FIX:
-            echo 1. Close this window.
-            echo 2. Right-click the downloaded ZIP and choose "Extract All...".
-            echo 3. Open the newly extracted folder.
-            echo 4. Make sure focusblur.dll and Install.bat are side by side.
-            echo 5. Run Install.bat from that extracted folder.
-            echo.
-            echo Current installer folder:
-            echo %SRC%
-            echo Files currently present:
-            dir /b "%SRC%"
-            echo.
-            echo If focusblur.dll is absent even after Extract All, check Windows Security
-            echo ^> Virus ^& threat protection ^> Protection history for a quarantined file.
-            echo.
+          title FocusBlur installer
+          if not exist "%~dp0Install.ps1" (
+            echo ERROR: Install.ps1 is missing. Extract the complete ZIP again.
             pause
             exit /b 1
           )
+          powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0Install.ps1"
+          exit /b %ERRORLEVEL%
+          '@
 
-          if not exist "%SRC%data\models\mediapipe_selfie_segmentation_landscape.onnx" (
-            echo ERROR: AI model is missing. Extract the entire ZIP again.
-            pause
-            exit /b 1
-          )
+          $installPs1 = @'
+          $ErrorActionPreference = 'Stop'
+          $logPath = Join-Path $env:TEMP 'FocusBlur-install.log'
 
-          tasklist /FI "IMAGENAME eq obs64.exe" 2>NUL | find /I "obs64.exe" >NUL
-          if not errorlevel 1 (
-            echo Close OBS Studio completely, then run Install.bat again.
-            pause
-            exit /b 1
-          )
+          # Elevate the PowerShell installer itself, then wait for the elevated process.
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+          $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          if (-not $isAdmin) {
+            Write-Host 'Requesting administrator permission...'
+            try {
+              $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+              $args = '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "' + $PSCommandPath + '"'
+              $child = Start-Process -FilePath $psExe -ArgumentList $args -Verb RunAs -Wait -PassThru
+              exit $child.ExitCode
+            } catch {
+              Write-Host 'Administrator permission was not granted.'
+              Write-Host $_.Exception.Message
+              Read-Host 'Press Enter to close'
+              exit 1
+            }
+          }
 
-          fltmc >NUL 2>&1
-          if errorlevel 1 (
-            echo Requesting administrator permission...
-            powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '%~f0' -Verb RunAs -ArgumentList 'elevated'"
-            exit /b
-          )
+          Start-Transcript -Path $logPath -Append | Out-Null
+          try {
+            $sourceDir = Split-Path -Parent $PSCommandPath
+            $dll = Join-Path $sourceDir 'focusblur.dll'
 
-          set "DEST=%ProgramData%\obs-studio\plugins\focusblur"
-          if exist "%DEST%" rmdir /S /Q "%DEST%"
-          if not exist "%DEST%" mkdir "%DEST%"
-          if errorlevel 1 goto failed
+            # Also tolerate an extra nested folder created by some ZIP extraction tools.
+            if (-not (Test-Path -LiteralPath $dll)) {
+              $found = Get-ChildItem -LiteralPath $sourceDir -Filter 'focusblur.dll' -File -Recurse |
+                Select-Object -First 1
+              if ($null -ne $found) {
+                $sourceDir = $found.DirectoryName
+                $dll = $found.FullName
+              }
+            }
+            if (-not (Test-Path -LiteralPath $dll)) {
+              throw "focusblur.dll was not found in the extracted package. Folder: $sourceDir"
+            }
 
-          robocopy "%SRC%" "%DEST%" /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NC /NS /XF Install.bat Uninstall.bat README.txt >NUL
-          if errorlevel 8 goto failed
-          if not exist "%DEST%\focusblur.dll" goto failed
-          if not exist "%DEST%\data\models\mediapipe_selfie_segmentation_landscape.onnx" goto failed
+            $model = Join-Path $sourceDir 'data\models\mediapipe_selfie_segmentation_landscape.onnx'
+            if (-not (Test-Path -LiteralPath $model)) {
+              throw "AI model is missing beside the plugin DLL. Expected: $model"
+            }
+            foreach ($name in @('onnxruntime.dll','opencv_world4140.dll','w32-pthreads.dll')) {
+              if (-not (Test-Path -LiteralPath (Join-Path $sourceDir $name))) {
+                throw "Required runtime library is missing: $name"
+              }
+            }
 
-          echo.
-          echo FocusBlur installed successfully.
-          echo Location: %DEST%
-          echo Start OBS and check Tools ^> Plugin Manager.
-          echo Add it to your webcam in Filters ^> +.
-          echo.
-          pause
-          exit /b 0
+            $obs = Get-Process -Name 'obs64','obs32' -ErrorAction SilentlyContinue
+            if ($obs) {
+              throw 'OBS Studio is still running. Close every OBS window and tray process, then run the installer again.'
+            }
 
-          :failed
-          echo.
-          echo Installation failed. Check permissions and try again as administrator.
-          echo Target: %DEST%
-          pause
-          exit /b 1
+            $pluginsRoot = Join-Path $env:ProgramData 'obs-studio\plugins'
+            $destination = Join-Path $pluginsRoot 'focusblur'
+            New-Item -ItemType Directory -Path $pluginsRoot -Force | Out-Null
+            New-Item -ItemType Directory -Path $destination -Force | Out-Null
+
+            # Test that this elevated process can actually write to the destination.
+            $writeTest = Join-Path $destination '.focusblur_write_test'
+            Set-Content -LiteralPath $writeTest -Value 'ok' -Encoding ASCII
+            Remove-Item -LiteralPath $writeTest -Force
+
+            $robocopy = Join-Path $env:SystemRoot 'System32\robocopy.exe'
+            if (-not (Test-Path -LiteralPath $robocopy)) {
+              throw "Windows Robocopy utility was not found: $robocopy"
+            }
+            & $robocopy $sourceDir $destination /E /COPY:DAT /DCOPY:DAT /R:2 /W:1 /XJ /NFL /NDL /NJH /NJS /NC /NS /NP /XF Install.bat Install.ps1 Uninstall.bat README.txt
+            $copyCode = $LASTEXITCODE
+            if ($copyCode -ge 8) {
+              throw "Robocopy failed with exit code $copyCode. Check the destination permissions and free disk space."
+            }
+
+            foreach ($relative in @(
+              'focusblur.dll',
+              'onnxruntime.dll',
+              'opencv_world4140.dll',
+              'w32-pthreads.dll',
+              'data\models\mediapipe_selfie_segmentation_landscape.onnx',
+              'data\locale\ru-RU.ini'
+            )) {
+              $check = Join-Path $destination $relative
+              if (-not (Test-Path -LiteralPath $check)) {
+                throw "Copy verification failed. Missing destination file: $check"
+              }
+            }
+
+            Write-Host ''
+            Write-Host 'FocusBlur installed successfully.' -ForegroundColor Green
+            Write-Host "Installed to: $destination"
+            Write-Host 'Open OBS > Tools > Plugin Manager to confirm it loaded.'
+            Write-Host 'Then open your webcam source > Filters > + > FocusBlur.'
+          } catch {
+            Write-Host ''
+            Write-Host 'INSTALLATION ERROR:' -ForegroundColor Red
+            Write-Host $_.Exception.Message -ForegroundColor Red
+            Write-Host "Diagnostic log: $logPath"
+            Write-Host 'Nothing was hidden or silently ignored; use this exact error for troubleshooting.'
+          } finally {
+            Stop-Transcript | Out-Null
+          }
+          Read-Host 'Press Enter to close'
           '@
 
           $uninstallBat = @'
@@ -373,6 +415,7 @@ jobs:
           '@
 
           Set-Content -LiteralPath (Join-Path $bundle 'Install.bat') -Value $installBat -Encoding ascii
+          Set-Content -LiteralPath (Join-Path $bundle 'Install.ps1') -Value $installPs1 -Encoding utf8
           Set-Content -LiteralPath (Join-Path $bundle 'Uninstall.bat') -Value $uninstallBat -Encoding ascii
           Set-Content -LiteralPath (Join-Path $bundle 'README.txt') -Value $readme -Encoding utf8
 
