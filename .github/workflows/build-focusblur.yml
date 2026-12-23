@@ -164,6 +164,7 @@ jobs:
           $cpp = [regex]::Replace($cpp, '(?m)^\s*bgrToFrame\(original, \*frame\);', '        writeProcessedFrame(original);', 1)
           $cpp = [regex]::Replace($cpp, '(?m)^\s*bgrToFrame\(result, \*frame\)', '        writeProcessedFrame(result)', 1)
 
+          $cpp = $cpp.Replace('if (!bgrToFrame(result, *frame)) {', 'if (!writeProcessedFrame(result)) {')
           if (-not $cpp.Contains('OrtSessionOptionsAppendExecutionProvider_DML')) { throw 'DirectML provider setup was not applied.' }
 
           $main = $main.Replace('obs_data_set_default_int(settings, "inference_fps", 15);',
@@ -332,21 +333,30 @@ jobs:
           Expand-Nupkg $directMlNupkg $directMlRoot
 
           $cpuInclude = Join-Path $cpuRoot 'build\native\include'
-          $cpuNative = Join-Path $cpuRoot 'runtimes\win-x64\native'
           $dmlInclude = Join-Path $dmlRoot 'build\native\include'
           $dmlNative = Join-Path $dmlRoot 'runtimes\win-x64\native'
           $directMlNative = Join-Path $directMlRoot 'bin\x64-win'
+          $directMlInclude = Join-Path $directMlRoot 'include'
 
           $requiredInputs = @(
             (Join-Path $cpuInclude 'onnxruntime_cxx_api.h'),
             (Join-Path $cpuInclude 'onnxruntime_c_api.h'),
             (Join-Path $dmlInclude 'dml_provider_factory.h'),
             (Join-Path $dmlNative 'onnxruntime.dll'),
-            (Join-Path $directMlNative 'DirectML.dll')
+            (Join-Path $directMlNative 'DirectML.dll'),
+            (Join-Path $directMlInclude 'DirectML.h')
           )
           foreach ($file in $requiredInputs) {
             if (-not (Test-Path -LiteralPath $file)) { throw "Required DirectML build file is missing: $file" }
           }
+
+          # Isolate the DML provider header so it includes the matching CPU API headers.
+          $dmlGeneratedInclude = Join-Path $base 'onnxruntime-dml-generated-include'
+          if (Test-Path -LiteralPath $dmlGeneratedInclude) {
+            Remove-Item -LiteralPath $dmlGeneratedInclude -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force -Path $dmlGeneratedInclude | Out-Null
+          Copy-Item -LiteralPath (Join-Path $dmlInclude 'dml_provider_factory.h') -Destination (Join-Path $dmlGeneratedInclude 'dml_provider_factory.h') -Force
           if ($null -eq $opencvConfig) { throw 'OpenCVConfig.cmake was not found after extraction.' }
 
           # The CPU and DirectML NuGet packages share the same ORT C++ ABI,
@@ -383,12 +393,11 @@ jobs:
           $ortConfigDir = Join-Path $base 'onnxruntime-cmake'
           New-Item -ItemType Directory -Force -Path $ortConfigDir | Out-Null
           $includePath = $cpuInclude.Replace('\', '/')
-          $dmlIncludePath = $dmlInclude.Replace('\', '/')
-          $directMlInclude = Join-Path $directMlRoot 'include'
+          $dmlGeneratedIncludePath = $dmlGeneratedInclude.Replace('\', '/')
           $directMlIncludePath = $directMlInclude.Replace('\', '/')
           $libPath = $importLib.Replace('\', '/')
           $dllPath = (Join-Path $dmlNative 'onnxruntime.dll').Replace('\', '/')
-          $includePaths = "$includePath;$dmlIncludePath;$directMlIncludePath"
+          $includePaths = "$includePath;$dmlGeneratedIncludePath;$directMlIncludePath"
           $configContent = @"
           if(NOT TARGET onnxruntime::onnxruntime)
             add_library(onnxruntime::onnxruntime SHARED IMPORTED GLOBAL)
