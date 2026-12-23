@@ -103,6 +103,13 @@ jobs:
           python -m py_compile .\scripts\refine_focusblur.py
           python .\scripts\refine_focusblur.py --project-dir .\project
 
+      - name: Correct motion, distance and focused-object behavior
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m py_compile .\scripts\correct_motion_focus_behavior.py
+          python .\scripts\correct_motion_focus_behavior.py --project-dir .\project
+
       - name: Verify FocusBlur is registered as an OBS filter
         shell: pwsh
         run: |
