@@ -96,6 +96,13 @@ jobs:
           if ((Get-Content -LiteralPath $ru -Raw) -notlike '*Кастомный блюр фона*') { throw 'Russian filter label was not updated.' }
           Write-Host 'Filter label: Кастомный блюр фона'
 
+      - name: Refine close-object focus detection and motion response
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m py_compile .\scripts\refine_focusblur.py
+          python .\scripts\refine_focusblur.py --project-dir .\project
+
       - name: Verify FocusBlur is registered as an OBS filter
         shell: pwsh
         run: |
