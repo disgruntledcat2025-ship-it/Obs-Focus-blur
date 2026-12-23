@@ -207,8 +207,8 @@ def patch(project: Path) -> None:
         raise RuntimeError('Final composite must protect both person and focused object.')
     if 'target = t <= 0.04f ? 0.0f' not in cpp:
         raise RuntimeError('Far-distance zero-blur gate missing.')
-    if 'motion_blur_reduction_v3' not in main:
-        raise RuntimeError('Motion setting v3 missing from UI defaults.')
+    if 'motion_blur_reduction_v4' not in main:
+        raise RuntimeError('Motion setting v4 missing from UI defaults.')
     if 'blurAmount + near_object_blur_boost_' in cpp:
         raise RuntimeError('Old global focus blur boost remains.')
 
