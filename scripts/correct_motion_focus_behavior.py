@@ -29,7 +29,7 @@ def patch(project: Path) -> None:
         "read new far-distance threshold")
     cpp = rep(cpp,
         '    motion_blur_reduction_ = static_cast<float>(obs_data_get_double(settings, "motion_blur_reduction_v2"));',
-        '    motion_blur_reduction_ = static_cast<float>(obs_data_get_double(settings, "motion_blur_reduction_v3"));',
+        '    motion_blur_reduction_ = static_cast<float>(obs_data_get_double(settings, "motion_blur_reduction_v4"));',
         "read motion reduction v3")
 
     old_dist = '''            const float personHeight = static_cast<float>(bounds.height) / static_cast<float>(analysisMask.rows);
@@ -55,20 +55,22 @@ def patch(project: Path) -> None:
     const float response = target < smoothed_blur_ ? 0.40f : 0.14f;
     smoothed_blur_ += (target - smoothed_blur_) * response;'''
     new_motion = '''    const float observedMotion = std::max(motionAmount, mask_motion_level_);
-    motion_level_ = std::max(observedMotion, motion_level_ * 0.72f);
-    const float motionT = std::clamp((motion_level_ - 0.035f) / 0.45f, 0.0f, 1.0f);
+    // Filter short mask fluctuations; only sustained, noticeable movement
+    // should affect the blur amount.
+    motion_level_ = motion_level_ * 0.82f + observedMotion * 0.18f;
+    const float motionT = std::clamp((motion_level_ - 0.18f) / 0.72f, 0.0f, 1.0f);
     const float motionEase = motionT * motionT * (3.0f - 2.0f * motionT);
     const float motionFactor = 1.0f - motion_blur_reduction_ * motionEase;
     target *= motionFactor;
 
-    // Blur fades down promptly during movement and recovers gradually after it.
-    const float response = target < smoothed_blur_ ? 0.58f : 0.11f;
+    // Soft reduction during movement, with a slow stable recovery.
+    const float response = target < smoothed_blur_ ? 0.18f : 0.09f;
     smoothed_blur_ += (target - smoothed_blur_) * response;'''
     cpp = rep(cpp, old_motion, new_motion, "motion always suppresses blur")
     cpp = rep(cpp, "        smoothed_blur_ *= 0.55f;", "        smoothed_blur_ *= 0.22f;", "fast no-person fade")
     cpp = rep(cpp,
         "                    const float observedMotion = std::clamp((changedPixels - 0.006f) * 28.0f, 0.0f, 1.0f);",
-        "                    const float observedMotion = std::clamp((changedPixels - 0.010f) * 18.0f, 0.0f, 1.0f);",
+        "                    const float observedMotion = std::clamp((changedPixels - 0.025f) * 8.0f, 0.0f, 1.0f);",
         "motion-mask threshold")
 
     old_focus_tail = '''            const float ratioConfidence = std::clamp((ratio - ratioThreshold) / 0.9f, 0.0f, 1.0f);
@@ -170,7 +172,7 @@ def patch(project: Path) -> None:
         "far distance default")
     main = rep(main,
         '    obs_data_set_default_double(settings, "motion_blur_reduction_v2", 0.70);',
-        '    obs_data_set_default_double(settings, "motion_blur_reduction_v3", 0.92);',
+        '    obs_data_set_default_double(settings, "motion_blur_reduction_v4", 0.35);',
         "motion reduction default")
     main = rep(main,
         '    obs_properties_add_float_slider(props, "far_person_height", obs_module_text("FocusBlur.FarThreshold"), 0.05, 0.85, 0.01);',
@@ -178,7 +180,7 @@ def patch(project: Path) -> None:
         "far distance setting key")
     main = rep(main,
         '    obs_properties_add_float_slider(props, "motion_blur_reduction_v2", obs_module_text("FocusBlur.MotionReduction"), 0.0, 1.0, 0.01);',
-        '    obs_properties_add_float_slider(props, "motion_blur_reduction_v3", obs_module_text("FocusBlur.MotionReduction"), 0.0, 1.0, 0.01);',
+        '    obs_properties_add_float_slider(props, "motion_blur_reduction_v4", obs_module_text("FocusBlur.MotionReduction"), 0.0, 0.65, 0.01);',
         "motion slider key")
 
     hpp = rep(hpp,
