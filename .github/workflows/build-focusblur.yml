@@ -289,16 +289,16 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .deps/prebuilt
-          key: focusblur-prebuilt-${{ runner.os }}-opencv-4.14.0-onnx-1.32.0
+          key: focusblur-prebuilt-${{ runner.os }}-opencv-4.14.0-onnx-1.24.4-directml
 
-      - name: Download prebuilt OpenCV and ONNX Runtime
+      - name: Download prebuilt OpenCV and ONNX Runtime with DirectML
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $base = Join-Path $PWD '.deps\prebuilt'
           $downloads = Join-Path $base 'downloads'
           $opencvRoot = Join-Path $base 'opencv'
-          $onnxRoot = Join-Path $base 'onnxruntime'
+          $onnxRoot = Join-Path $base 'onnxruntime-directml'
           New-Item -ItemType Directory -Force -Path $downloads, $opencvRoot, $onnxRoot | Out-Null
 
           $opencvConfig = Get-ChildItem -Path $opencvRoot -Filter 'OpenCVConfig.cmake' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -316,50 +316,57 @@ jobs:
             $opencvConfig = Get-ChildItem -Path $opencvRoot -Filter 'OpenCVConfig.cmake' -File -Recurse | Select-Object -First 1
           }
 
-          $onnxZip = Join-Path $downloads 'onnxruntime-win-x64-1.32.0.zip'
-          if (-not (Test-Path (Join-Path $onnxRoot 'onnxruntime.lib'))) {
-            if (-not (Test-Path $onnxZip)) {
-              Invoke-WebRequest -Uri 'https://github.com/colmap/colmap/releases/download/deps-onnxruntime-v1.32.0/onnxruntime-win-x64-1.32.0.zip' -OutFile $onnxZip
+          $nugetExe = (Get-Command nuget.exe -ErrorAction SilentlyContinue).Source
+          if (-not $nugetExe) {
+            $nugetExe = Join-Path $downloads 'nuget.exe'
+            if (-not (Test-Path $nugetExe)) {
+              Invoke-WebRequest -Uri 'https://dist.nuget.org/win-x86-commandline/v6.12.1/nuget.exe' -OutFile $nugetExe
             }
-            $hash = (Get-FileHash -Algorithm SHA256 $onnxZip).Hash.ToLowerInvariant()
-            if ($hash -ne '5fcb4251a7ab1fd5b9550f3f70985c05eec02927343a3a937d5a78fd7fea5c9d') {
-              throw "ONNX Runtime archive checksum mismatch: $hash"
-            }
-            Expand-Archive -LiteralPath $onnxZip -DestinationPath $onnxRoot -Force
+          }
+
+          $ortPackageDir = Join-Path $onnxRoot 'Microsoft.ML.OnnxRuntime.DirectML.1.24.4'
+          if (-not (Test-Path $ortPackageDir)) {
+            & $nugetExe install Microsoft.ML.OnnxRuntime.DirectML -Version 1.24.4 -OutputDirectory $onnxRoot -NonInteractive -Verbosity quiet
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install Microsoft.ML.OnnxRuntime.DirectML 1.24.4 and its runtime dependencies.' }
           }
 
           $ortHeader = Get-ChildItem -Path $onnxRoot -Filter 'onnxruntime_cxx_api.h' -File -Recurse | Select-Object -First 1
           $ortLib = Get-ChildItem -Path $onnxRoot -Filter 'onnxruntime.lib' -File -Recurse | Select-Object -First 1
-          $ortDll = Get-ChildItem -Path $onnxRoot -Filter 'onnxruntime.dll' -File -Recurse | Select-Object -First 1
-          if ($null -eq $ortHeader -or $null -eq $ortLib -or $null -eq $ortDll) {
-            throw 'ONNX Runtime package is missing its C++ header, import library, or runtime DLL.'
+          $ortDll = Get-ChildItem -Path $onnxRoot -Filter 'onnxruntime.dll' -File -Recurse | Where-Object { $_.FullName -match '[\\/]runtimes[\\/]win-x64[\\/]native[\\/]' } | Select-Object -First 1
+          $dmlHeader = Get-ChildItem -Path $onnxRoot -Filter 'dml_provider_factory.h' -File -Recurse | Select-Object -First 1
+          $directMlDll = Get-ChildItem -Path $onnxRoot -Filter 'DirectML.dll' -File -Recurse | Where-Object { $_.FullName -match '[\\/]runtimes[\\/]win-x64[\\/]native[\\/]' } | Select-Object -First 1
+          if ($null -eq $ortHeader -or $null -eq $ortLib -or $null -eq $ortDll -or $null -eq $dmlHeader -or $null -eq $directMlDll) {
+            throw 'DirectML NuGet package is incomplete: missing ONNX C++ headers, import library, runtime DLL, dml_provider_factory.h or DirectML.dll.'
           }
           if ($null -eq $opencvConfig) { throw 'OpenCVConfig.cmake was not found after extraction.' }
 
           $ortConfigDir = Join-Path $base 'onnxruntime-cmake'
           New-Item -ItemType Directory -Force -Path $ortConfigDir | Out-Null
           $includePath = $ortHeader.DirectoryName.Replace('\', '/')
+          $dmlIncludePath = $dmlHeader.DirectoryName.Replace('\', '/')
           $libPath = $ortLib.FullName.Replace('\', '/')
           $dllPath = $ortDll.FullName.Replace('\', '/')
+          $includePaths = "$includePath;$dmlIncludePath"
           $configContent = @"
           if(NOT TARGET onnxruntime::onnxruntime)
             add_library(onnxruntime::onnxruntime SHARED IMPORTED GLOBAL)
             set_target_properties(onnxruntime::onnxruntime PROPERTIES
               IMPORTED_IMPLIB "$libPath"
               IMPORTED_LOCATION "$dllPath"
-              INTERFACE_INCLUDE_DIRECTORIES "$includePath"
+              INTERFACE_INCLUDE_DIRECTORIES "$includePaths"
             )
           endif()
           "@
           Set-Content -LiteralPath (Join-Path $ortConfigDir 'onnxruntimeConfig.cmake') -Value $configContent -Encoding utf8
 
-          $ortActualRoot = Split-Path $ortLib.DirectoryName -Parent
           "OpenCV_DIR=$($opencvConfig.DirectoryName)" >> $env:GITHUB_ENV
           "onnxruntime_DIR=$ortConfigDir" >> $env:GITHUB_ENV
           "OPENCV_ROOT=$opencvRoot" >> $env:GITHUB_ENV
-          "ONNXRUNTIME_ROOT=$ortActualRoot" >> $env:GITHUB_ENV
+          "ONNXRUNTIME_ROOT=$onnxRoot" >> $env:GITHUB_ENV
+          "ONNXRUNTIME_RUNTIME_DIR=$($ortDll.DirectoryName)" >> $env:GITHUB_ENV
           Write-Host "Using prebuilt OpenCV from $($opencvConfig.DirectoryName)"
-          Write-Host "Using prebuilt ONNX Runtime from $ortActualRoot"
+          Write-Host "Using ONNX Runtime 1.24.4 + DirectML from $onnxRoot"
+          Write-Host "DirectML runtime: $($directMlDll.FullName)"
 
       - name: Configure FocusBlur
         shell: pwsh
@@ -390,11 +397,16 @@ jobs:
           Copy-Item -LiteralPath $pluginDll -Destination $bundle -Force
 
           # Ship all ONNX Runtime DLLs, including providers_shared when present.
-          $onnxDlls = Get-ChildItem -Path $env:ONNXRUNTIME_ROOT -Filter '*.dll' -File -Recurse
-          if ($onnxDlls.Count -eq 0) { throw 'No ONNX Runtime DLLs found.' }
+          $onnxDlls = Get-ChildItem -Path $env:ONNXRUNTIME_RUNTIME_DIR -Filter '*.dll' -File
+          if ($onnxDlls.Count -eq 0) { throw 'No ONNX Runtime native DLLs found.' }
           foreach ($file in $onnxDlls) {
             Copy-Item -LiteralPath $file.FullName -Destination $bundle -Force
           }
+          $directMlDll = Get-ChildItem -Path $env:ONNXRUNTIME_ROOT -Filter 'DirectML.dll' -File -Recurse |
+            Where-Object { $_.FullName -match '[\\/]runtimes[\\/]win-x64[\\/]native[\\/]' } |
+            Select-Object -First 1
+          if ($null -eq $directMlDll) { throw 'DirectML.dll runtime dependency was not found.' }
+          Copy-Item -LiteralPath $directMlDll.FullName -Destination $bundle -Force
 
           # Ship the release OpenCV runtime only (never debug *d.dll files).
           $opencvDlls = Get-ChildItem -Path $env:OPENCV_ROOT -Filter 'opencv_world*.dll' -File -Recurse |
@@ -419,6 +431,8 @@ jobs:
           $required = @(
             (Join-Path $bundle 'focusblur.dll'),
             (Join-Path $bundle 'onnxruntime.dll'),
+            (Join-Path $bundle 'onnxruntime_providers_shared.dll'),
+            (Join-Path $bundle 'DirectML.dll'),
             (Join-Path $bundle 'opencv_world4140.dll'),
             (Join-Path $bundle 'w32-pthreads.dll'),
             (Join-Path $bundle 'data\models\mediapipe_selfie_segmentation_landscape.onnx'),
