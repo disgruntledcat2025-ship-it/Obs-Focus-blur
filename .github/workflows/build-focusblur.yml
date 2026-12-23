@@ -64,6 +64,22 @@ jobs:
           Set-Content -LiteralPath $cmakePath -Value $cmakeContent -Encoding utf8
           Write-Host 'Applied MSVC C++20 u8path deprecation compatibility define.'
 
+      - name: Verify FocusBlur is registered as an OBS filter
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sources = Get-ChildItem '.\project\src' -Recurse -File -Include '*.cpp','*.h','*.hpp'
+          if (-not $sources) { throw 'No FocusBlur C++ source files found.' }
+          $code = ($sources | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n"
+          if ($code -notmatch 'OBS_SOURCE_TYPE_FILTER') {
+            throw 'No OBS_SOURCE_TYPE_FILTER declaration found; FocusBlur would not appear in webcam Filters.'
+          }
+          if ($code -notmatch 'obs_register_source') {
+            throw 'No obs_register_source call found; OBS cannot register the FocusBlur filter.'
+          }
+          Write-Host 'Verified: FocusBlur registers an OBS filter source.'
+          Get-Content '.\project\data\locale\ru-RU.ini' | Write-Host
+
       - name: Fetch OBS plugin build support
         uses: actions/checkout@v4
         with:
@@ -269,7 +285,6 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $logPath = Join-Path $env:TEMP 'FocusBlur-install.log'
 
-          # Elevate the PowerShell installer itself, then wait for the elevated process.
           $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
           $principal = New-Object Security.Principal.WindowsPrincipal($identity)
           $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -292,8 +307,6 @@ jobs:
           try {
             $sourceDir = Split-Path -Parent $PSCommandPath
             $dll = Join-Path $sourceDir 'focusblur.dll'
-
-            # Also tolerate an extra nested folder created by some ZIP extraction tools.
             if (-not (Test-Path -LiteralPath $dll)) {
               $found = Get-ChildItem -LiteralPath $sourceDir -Filter 'focusblur.dll' -File -Recurse |
                 Select-Object -First 1
@@ -302,70 +315,82 @@ jobs:
                 $dll = $found.FullName
               }
             }
-            if (-not (Test-Path -LiteralPath $dll)) {
-              throw "focusblur.dll was not found in the extracted package. Folder: $sourceDir"
-            }
-
-            $model = Join-Path $sourceDir 'data\models\mediapipe_selfie_segmentation_landscape.onnx'
-            if (-not (Test-Path -LiteralPath $model)) {
-              throw "AI model is missing beside the plugin DLL. Expected: $model"
-            }
-            foreach ($name in @('onnxruntime.dll','opencv_world4140.dll','w32-pthreads.dll')) {
-              if (-not (Test-Path -LiteralPath (Join-Path $sourceDir $name))) {
-                throw "Required runtime library is missing: $name"
-              }
-            }
-
-            $obs = Get-Process -Name 'obs64','obs32' -ErrorAction SilentlyContinue
-            if ($obs) {
-              throw 'OBS Studio is still running. Close every OBS window and tray process, then run the installer again.'
-            }
-
-            $pluginsRoot = Join-Path $env:ProgramData 'obs-studio\plugins'
-            $destination = Join-Path $pluginsRoot 'focusblur'
-            New-Item -ItemType Directory -Path $pluginsRoot -Force | Out-Null
-            New-Item -ItemType Directory -Path $destination -Force | Out-Null
-
-            # Test that this elevated process can actually write to the destination.
-            $writeTest = Join-Path $destination '.focusblur_write_test'
-            Set-Content -LiteralPath $writeTest -Value 'ok' -Encoding ASCII
-            Remove-Item -LiteralPath $writeTest -Force
-
-            $robocopy = Join-Path $env:SystemRoot 'System32\robocopy.exe'
-            if (-not (Test-Path -LiteralPath $robocopy)) {
-              throw "Windows Robocopy utility was not found: $robocopy"
-            }
-            & $robocopy $sourceDir $destination /E /COPY:DAT /DCOPY:DAT /R:2 /W:1 /XJ /NFL /NDL /NJH /NJS /NC /NS /NP /XF Install.bat Install.ps1 Uninstall.bat README.txt
-            $copyCode = $LASTEXITCODE
-            if ($copyCode -ge 8) {
-              throw "Robocopy failed with exit code $copyCode. Check the destination permissions and free disk space."
-            }
+            if (-not (Test-Path -LiteralPath $dll)) { throw "focusblur.dll not found. Folder: $sourceDir" }
 
             foreach ($relative in @(
-              'focusblur.dll',
               'onnxruntime.dll',
               'opencv_world4140.dll',
               'w32-pthreads.dll',
               'data\models\mediapipe_selfie_segmentation_landscape.onnx',
               'data\locale\ru-RU.ini'
             )) {
-              $check = Join-Path $destination $relative
-              if (-not (Test-Path -LiteralPath $check)) {
-                throw "Copy verification failed. Missing destination file: $check"
+              $sourceFile = Join-Path $sourceDir $relative
+              if (-not (Test-Path -LiteralPath $sourceFile)) { throw "Package file missing: $sourceFile" }
+            }
+
+            $obs = Get-Process -Name 'obs64','obs32' -ErrorAction SilentlyContinue
+            if ($obs) { throw 'Close OBS Studio completely before installing FocusBlur.' }
+
+            $obsRoot = 'C:\Soft\Obs\obs-studio'
+            if (-not (Test-Path -LiteralPath $obsRoot)) { throw "OBS folder not found: $obsRoot" }
+            $exeCandidates = @(
+              (Join-Path $obsRoot 'bin\64bit\obs64.exe'),
+              (Join-Path $obsRoot 'obs64.exe')
+            )
+            $obsExe = $exeCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+            if (-not $obsExe) { throw "obs64.exe was not found inside $obsRoot. This must be the OBS installation root." }
+
+            # OBS portable scans <OBS root>\plugins; standard OBS scans ProgramData.
+            # Install to both, so this works whether this copy is portable or installed.
+            $destinations = @(
+              (Join-Path $obsRoot 'plugins\focusblur'),
+              (Join-Path $env:ProgramData 'obs-studio\plugins\focusblur')
+            ) | Select-Object -Unique
+
+            $robocopy = Join-Path $env:SystemRoot 'System32\robocopy.exe'
+            if (-not (Test-Path -LiteralPath $robocopy)) { throw "Robocopy not found: $robocopy" }
+
+            foreach ($destination in $destinations) {
+              $parent = Split-Path -Parent $destination
+              New-Item -ItemType Directory -Path $parent -Force | Out-Null
+              if (Test-Path -LiteralPath $destination) {
+                Remove-Item -LiteralPath $destination -Recurse -Force
+              }
+              New-Item -ItemType Directory -Path $destination -Force | Out-Null
+
+              $writeTest = Join-Path $destination '.focusblur_write_test'
+              Set-Content -LiteralPath $writeTest -Value 'ok' -Encoding ASCII
+              Remove-Item -LiteralPath $writeTest -Force
+
+              & $robocopy $sourceDir $destination /E /COPY:DAT /DCOPY:DAT /R:2 /W:1 /XJ /NFL /NDL /NJH /NJS /NC /NS /NP /XF Install.bat Install.ps1 Uninstall.bat README.txt
+              $copyCode = $LASTEXITCODE
+              if ($copyCode -ge 8) { throw "Robocopy failed ($copyCode) while copying to $destination." }
+
+              foreach ($relative in @(
+                'focusblur.dll',
+                'onnxruntime.dll',
+                'opencv_world4140.dll',
+                'w32-pthreads.dll',
+                'data\models\mediapipe_selfie_segmentation_landscape.onnx',
+                'data\locale\ru-RU.ini'
+              )) {
+                $check = Join-Path $destination $relative
+                if (-not (Test-Path -LiteralPath $check)) { throw "Copied file missing: $check" }
               }
             }
 
             Write-Host ''
             Write-Host 'FocusBlur installed successfully.' -ForegroundColor Green
-            Write-Host "Installed to: $destination"
-            Write-Host 'Open OBS > Tools > Plugin Manager to confirm it loaded.'
-            Write-Host 'Then open your webcam source > Filters > + > FocusBlur.'
+            Write-Host "OBS path: $obsRoot"
+            Write-Host "Portable plugin: $(Join-Path $obsRoot 'plugins\focusblur')"
+            Write-Host "Standard plugin: $(Join-Path $env:ProgramData 'obs-studio\plugins\focusblur')"
+            Write-Host ''
+            Write-Host 'Start OBS, right-click the webcam source, open Filters > +, and choose FocusBlur.'
           } catch {
             Write-Host ''
             Write-Host 'INSTALLATION ERROR:' -ForegroundColor Red
             Write-Host $_.Exception.Message -ForegroundColor Red
             Write-Host "Diagnostic log: $logPath"
-            Write-Host 'Nothing was hidden or silently ignored; use this exact error for troubleshooting.'
           } finally {
             Stop-Transcript | Out-Null
           }
@@ -376,20 +401,7 @@ jobs:
           @echo off
           setlocal
           title FocusBlur - OBS uninstaller
-          tasklist /FI "IMAGENAME eq obs64.exe" 2>NUL | find /I "obs64.exe" >NUL
-          if not errorlevel 1 (
-            echo Close OBS Studio before uninstalling FocusBlur.
-            pause
-            exit /b 1
-          )
-          fltmc >NUL 2>&1
-          if errorlevel 1 (
-            powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
-            exit /b
-          )
-          if exist "%ProgramData%\obs-studio\plugins\focusblur" rmdir /S /Q "%ProgramData%\obs-studio\plugins\focusblur"
-          echo FocusBlur removed.
-          pause
+          powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$paths=@('C:\Soft\Obs\obs-studio\plugins\focusblur', (Join-Path $env:ProgramData 'obs-studio\plugins\focusblur')); foreach($p in $paths){if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -Recurse -Force}}; Write-Host 'FocusBlur removed.'; Read-Host 'Press Enter to close'"
           '@
 
           $readme = @'
