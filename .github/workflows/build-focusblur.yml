@@ -124,6 +124,8 @@ jobs:
                       blog(LOG_INFO, "[FocusBlur] Inference backend: DirectML GPU adapter 0");
                   }
           '@
+          $oldSession = $oldSession -replace '(?m)^ {10}', ''
+          $newSession = $newSession -replace '(?m)^ {10}', ''
           if (-not $cpp.Contains($oldSession)) { throw 'Could not find ONNX session creation block.' }
           $cpp = $cpp.Replace($oldSession, $newSession)
 
@@ -174,10 +176,12 @@ jobs:
                   return bgrToFrame(restored, *frame);
               };
           '@
+          $oldProcessStart = $oldProcessStart -replace '(?m)^ {10}', ''
+          $newProcessStart = $newProcessStart -replace '(?m)^ {10}', ''
           if (-not $cpp.Contains($oldProcessStart)) { throw 'Could not find camera frame conversion block.' }
           $cpp = $cpp.Replace($oldProcessStart, $newProcessStart)
 
-          $cpp = $cpp.Replace('            bgrToFrame(original, *frame);', '            writeProcessedFrame(original);')
+          $cpp = $cpp.Replace('        bgrToFrame(original, *frame);', '        writeProcessedFrame(original);')
           $cpp = $cpp.Replace('        bgrToFrame(result, *frame)', '        writeProcessedFrame(result)')
 
           if (-not $cpp.Contains('processingScale')) { throw '720p processing optimization was not applied.' }
