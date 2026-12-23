@@ -78,7 +78,7 @@ def patch(project: Path) -> None:
                     const float observedMotion = std::clamp((changedPixels - 0.006f) * 28.0f, 0.0f, 1.0f);
                     mask_motion_level_ = std::max(observedMotion, mask_motion_level_ * 0.62f);
                     const float adaptiveSmoothing = temporal_smoothing_ *
-                        (1.0f - 0.82f * mask_motion_level_);
+                        (1.0f - 0.38f * mask_motion_level_);
                     cv::addWeighted(currentMask, 1.0f - adaptiveSmoothing,
                                     previous_mask_, adaptiveSmoothing, 0.0, currentMask);
                 } else {
@@ -96,7 +96,7 @@ def patch(project: Path) -> None:
     new_expansion = '''                // Slightly widen foreground protection while moving so the
                 // mask is less likely to shave off the face.
                 const int dynamicExpansion = std::clamp(
-                    foreground_expansion_px_ + static_cast<int>(std::round(mask_motion_level_ * 2.0f)),
+                    foreground_expansion_px_ + static_cast<int>(std::round(mask_motion_level_ * 0.75f)),
                     0, 10);
                 if (dynamicExpansion > 0) {
                     const int k = dynamicExpansion * 2 + 1;
@@ -130,7 +130,7 @@ def patch(project: Path) -> None:
     return smoothed_blur_;
 '''
     cpp = replace_once(cpp, old_motion, new_motion, "smooth motion blur response")
-    cpp = cpp.replace("bodyLengthsPerSecond / 2.0f", "bodyLengthsPerSecond / 0.95f")
+    cpp = cpp.replace("bodyLengthsPerSecond / 2.0f", "bodyLengthsPerSecond / 2.8f")
     cpp = cpp.replace(
         "        smoothed_blur_ *= 0.55f;",
         "        motion_level_ *= 0.55f;\n"
