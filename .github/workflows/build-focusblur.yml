@@ -365,10 +365,31 @@ jobs:
 
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
           if (-not (Test-Path -LiteralPath $vswhere)) { throw "Visual Studio locator not found: $vswhere" }
-          $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if ($LASTEXITCODE -ne 0 -or -not $vsPath) { throw 'Visual Studio C++ x64 tools were not found.' }
-          $libExe = Get-ChildItem -Path (Join-Path $vsPath 'VC\Tools\MSVC') -Filter 'lib.exe' -File -Recurse |
-            Where-Object { $_.FullName -match '[\\/]bin[\\/]Hostx64[\\/]x64[\\/]lib\.exe          $configContent = @"
+          $vsPath = (& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1).Trim()
+          if (-not $vsPath) { throw 'Visual Studio C++ x64 tools were not found.' }
+
+          $msvcRoot = Join-Path $vsPath 'VC\Tools\MSVC'
+          $libCandidates = Get-ChildItem -Path $msvcRoot -Directory | ForEach-Object {
+            Join-Path $_.FullName 'bin\Hostx64\x64\lib.exe'
+          }
+          $libExe = $libCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $libExe) { throw "MSVC x64 lib.exe was not found under $msvcRoot" }
+
+          & $libExe /NOLOGO "/DEF:$defFile" "/OUT:$importLib" /MACHINE:X64
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $importLib)) {
+            throw 'Could not generate the ONNX Runtime DirectML import library.'
+          }
+
+          $ortConfigDir = Join-Path $base 'onnxruntime-cmake'
+          New-Item -ItemType Directory -Force -Path $ortConfigDir | Out-Null
+          $includePath = $cpuInclude.Replace('\', '/')
+          $dmlIncludePath = $dmlInclude.Replace('\', '/')
+          $directMlInclude = Join-Path $directMlRoot 'include'
+          $directMlIncludePath = $directMlInclude.Replace('\', '/')
+          $libPath = $importLib.Replace('\', '/')
+          $dllPath = (Join-Path $dmlNative 'onnxruntime.dll').Replace('\', '/')
+          $includePaths = "$includePath;$dmlIncludePath;$directMlIncludePath"
+          $configContent = @"
           if(NOT TARGET onnxruntime::onnxruntime)
             add_library(onnxruntime::onnxruntime SHARED IMPORTED GLOBAL)
             set_target_properties(onnxruntime::onnxruntime PROPERTIES
