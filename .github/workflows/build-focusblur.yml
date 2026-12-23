@@ -77,19 +77,10 @@ jobs:
             $cpp = $cpp.Replace('#include <obs-module.h>', '#include <obs-module.h>' + [Environment]::NewLine + '#include <dml_provider_factory.h>')
           }
 
-          $oldSession = @'
-                  Ort::SessionOptions options;
-                  options.SetIntraOpNumThreads(2);
-                  options.SetInterOpNumThreads(1);
-                  options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-
-                  session_ = std::make_unique<Ort::Session>(env_, std::filesystem::u8path(path).c_str(), options);
-          '@
           $newSession = @'
                   bool usingDirectML = false;
                   std::string directMLFailure;
 
-                  // Try the primary DirectX adapter first; use CPU if DirectML cannot initialize.
                   Ort::SessionOptions gpuOptions;
                   gpuOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
                   gpuOptions.DisableMemPattern();
@@ -124,10 +115,10 @@ jobs:
                       blog(LOG_INFO, "[FocusBlur] Inference backend: DirectML GPU adapter 0");
                   }
           '@
-          $oldSession = $oldSession -replace '(?m)^ {10}', ''
           $newSession = $newSession -replace '(?m)^ {10}', ''
-          if (-not $cpp.Contains($oldSession)) { throw 'Could not find ONNX session creation block.' }
-          $cpp = $cpp.Replace($oldSession, $newSession)
+          $sessionPattern = 'Ort::SessionOptions options;\s*options\.SetIntraOpNumThreads\(2\);\s*options\.SetInterOpNumThreads\(1\);\s*options\.SetGraphOptimizationLevel\(GraphOptimizationLevel::ORT_ENABLE_ALL\);\s*session_ = std::make_unique<Ort::Session>\(env_, std::filesystem::u8path\(path\)\.c_str\(\), options\);'
+          $cpp = [regex]::Replace($cpp, $sessionPattern, $newSession.Trim(), 1)
+          if ($cpp -notmatch 'OrtSessionOptionsAppendExecutionProvider_DML') { throw 'Could not apply DirectML session setup.' }
 
           $oldProcessStart = @'
               cv::Mat original;
