@@ -89,6 +89,55 @@ def patch(project: Path) -> None:
         "inference_fps_ = std::clamp(inference_fps_, 1, 30);",
         "inference_fps_ = std::clamp(inference_fps_, 1, 15);",
     )
+    src = replace_once(
+        src,
+        r'(motion_blur_reduction_ = static_cast<float>(obs_data_get_double(settings, "motion_blur_reduction"));\s*)',
+        r'\1    foreground_expansion_px_ = static_cast<int>(obs_data_get_int(settings, "foreground_expansion_px"));\n'
+        r'    near_object_blur_boost_ = static_cast<int>(obs_data_get_int(settings, "near_object_blur_boost"));\n',
+        "read edge protection and near-object blur settings",
+    )
+    src = replace_once(
+        src,
+        r'(motion_blur_reduction_ = std::clamp(motion_blur_reduction_, 0.0f, 1.0f);\s*)',
+        r'\1    foreground_expansion_px_ = std::clamp(foreground_expansion_px_, 0, 8);\n'
+        r'    near_object_blur_boost_ = std::clamp(near_object_blur_boost_, 0, 30);\n',
+        "clamp edge protection and near-object blur settings",
+    )
+    adaptive_pattern = (
+        r'(const float t = std::clamp\(\(personHeight - far_person_height_\) /'
+        r'\s*\(near_person_height_ - far_person_height_\), 0.0f, 1.0f\);\s*)'
+        r'target = static_cast<float>\(min_blur_\) \+ t \* static_cast<float>\(max_blur_ - min_blur_\);'
+    )
+    adaptive_replacement = (
+        r'\1target = t <= 0.025f ? 0.0f : static_cast<float>(min_blur_) + '
+        r't * static_cast<float>(max_blur_ - min_blur_);\n'
+        r'            target += static_cast<float>(near_object_blur_boost_) * t * t;'
+    )
+    src = replace_once(src, adaptive_pattern, adaptive_replacement,
+                       "adaptive near-camera blur boost", flags=re.S)
+
+    no_subject_replacement = r"""    if (!hasSubject && auto_blur_) {
+        smoothed_blur_ *= 0.55f;
+        if (smoothed_blur_ < 0.25f)
+            smoothed_blur_ = 0.0f;
+        return smoothed_blur_;
+    }
+
+    \1"""
+    src = replace_once(
+        src,
+        r'(    // Reduce the blur briefly while the person is moving quickly, so edges)',
+        no_subject_replacement,
+        "fade blur when no person is in frame",
+    )
+
+    if "foreground_expansion_px_" not in header:
+        header = replace_once(
+            header,
+            r"(float motion_blur_reduction_ = 0\.35f;\s*)",
+            r"\1    int foreground_expansion_px_ = 2;\n    int near_object_blur_boost_ = 12;\n",
+            "edge protection and near-object blur fields",
+        )
 
     if "frameToBgrScaled" not in header:
         header = replace_once(
@@ -242,6 +291,16 @@ def patch(project: Path) -> None:
                     cv::addWeighted(currentMask, 1.0 - temporal_smoothing_,
                                     previous_mask_, temporal_smoothing_, 0.0, currentMask);
                 }
+                // Close tiny holes in the silhouette and expand the
+                // foreground protection mask slightly. This helps preserve
+                // fingers, shoulders and loose hair from background blending.
+                const cv::Mat closeKernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(3, 3));
+                cv::morphologyEx(currentMask, currentMask, cv::MORPH_CLOSE, closeKernel);
+                if (foreground_expansion_px_ > 0) {
+                    const int k = foreground_expansion_px_ * 2 + 1;
+                    const cv::Mat expandKernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(k, k));
+                    cv::dilate(currentMask, currentMask, expandKernel);
+                }
                 if (edge_softness_ > 0.05f) {
                     const double sigma = std::max<double>(edge_softness_,
                         static_cast<double>(std::min(currentMask.cols, currentMask.rows)) * 0.0015);
@@ -325,6 +384,38 @@ def patch(project: Path) -> None:
         'obs_properties_add_int_slider(props, "inference_fps", obs_module_text("FocusBlur.InferenceFPS"), 1, 30, 1);',
         'obs_properties_add_int_slider(props, "inference_fps", obs_module_text("FocusBlur.InferenceFPS"), 1, 15, 1);',
     )
+    main = main.replace(
+        'obs_data_set_default_double(settings, "motion_blur_reduction", 0.35);',
+        'obs_data_set_default_double(settings, "motion_blur_reduction", 0.35);\n'
+        '    obs_data_set_default_int(settings, "foreground_expansion_px", 2);\n'
+        '    obs_data_set_default_int(settings, "near_object_blur_boost", 12);',
+    )
+    main = main.replace(
+        'obs_properties_add_float_slider(props, "edge_softness", obs_module_text("FocusBlur.EdgeSoftness"), 0.0, 8.0, 0.1);',
+        'obs_properties_add_float_slider(props, "edge_softness", obs_module_text("FocusBlur.EdgeSoftness"), 0.0, 8.0, 0.1);\n'
+        '    obs_properties_add_int_slider(props, "foreground_expansion_px", obs_module_text("FocusBlur.ForegroundProtection"), 0, 8, 1);\n'
+        '    obs_properties_add_int_slider(props, "near_object_blur_boost", obs_module_text("FocusBlur.NearObjectBoost"), 0, 30, 1);',
+    )
+
+    locale_ru = project / "data" / "locale" / "ru-RU.ini"
+    locale_en = project / "data" / "locale" / "en-US.ini"
+    ru_lines = [
+        'FocusBlur.ForegroundProtection="Защита контура (сохранение частей тела)"',
+        'FocusBlur.NearObjectBoost="Доп. блюр при приближении к камере"',
+        'FocusBlur.Info="Защита контура слегка расширяет AI-маску, чтобы пальцы и волосы реже размывались. Дополнительный блюр усиливается, когда силуэт занимает большую часть кадра. Это оценка по размеру, а не точное измерение глубины предмета."',
+    ]
+    en_lines = [
+        'FocusBlur.ForegroundProtection="Foreground edge protection (preserve body details)"',
+        'FocusBlur.NearObjectBoost="Extra blur when moving close to the camera"',
+        'FocusBlur.Info="Edge protection slightly expands the AI mask to preserve fingers and hair. Extra blur increases as the foreground occupies more of the frame. This is an apparent-size estimate, not true object depth sensing."',
+    ]
+    for locale_path, additions in ((locale_ru, ru_lines), (locale_en, en_lines)):
+        locale_text = locale_path.read_text(encoding="utf-8-sig")
+        for line in additions:
+            key = line.split("=", 1)[0]
+            if key not in locale_text:
+                locale_text += ("\n" if not locale_text.endswith("\n") else "") + line
+        locale_path.write_text(locale_text, encoding="utf-8")
     if 'obs_data_set_default_int(settings, "inference_fps", 8);' not in main:
         raise RuntimeError("Could not set inference FPS default to 8.")
     if '\"inference_fps\"' not in main:
