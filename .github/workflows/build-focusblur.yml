@@ -362,18 +362,12 @@ jobs:
           # The CPU and DirectML NuGet packages share the same ORT C++ ABI,
           # but only the DirectML DLL exports the DML provider entry point.
           # Generate a matching import library for the exact exports we use.
-          $defFile = Join-Path $base 'onnxruntime-directml.def'
+          $defFile = Join-Path $PWD 'scripts\onnxruntime-directml.def'
           $importLib = Join-Path $base 'onnxruntime-directml.lib'
-          @'
-          LIBRARY onnxruntime.dll
-          EXPORTS
-              OrtGetApiBase
-              OrtSessionOptionsAppendExecutionProvider_CPU
-              OrtSessionOptionsAppendExecutionProvider_DML
-              OrtSessionOptionsAppendExecutionProviderEx_DML
-          '@ | Set-Content -LiteralPath $defFile -Encoding ascii
+          if (-not (Test-Path -LiteralPath $defFile)) { throw "DirectML import definition is missing: $defFile" }
 
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $programFilesX86 = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)
+          $vswhere = Join-Path $programFilesX86 'Microsoft Visual Studio\Installer\vswhere.exe'
           if (-not (Test-Path -LiteralPath $vswhere)) { throw "Visual Studio locator not found: $vswhere" }
           $vsPath = (& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1).Trim()
           if (-not $vsPath) { throw 'Visual Studio C++ x64 tools were not found.' }
