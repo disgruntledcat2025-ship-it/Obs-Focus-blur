@@ -89,32 +89,41 @@ def patch(project: Path) -> None:
         "inference_fps_ = std::clamp(inference_fps_, 1, 30);",
         "inference_fps_ = std::clamp(inference_fps_, 1, 15);",
     )
-    src = replace_once(
-        src,
-        r'(motion_blur_reduction_ = static_cast<float>(obs_data_get_double(settings, "motion_blur_reduction"));\s*)',
-        r'\1    foreground_expansion_px_ = static_cast<int>(obs_data_get_int(settings, "foreground_expansion_px"));\n'
-        r'    near_object_blur_boost_ = static_cast<int>(obs_data_get_int(settings, "near_object_blur_boost"));\n',
-        "read edge protection and near-object blur settings",
+    read_line = '    motion_blur_reduction_ = static_cast<float>(obs_data_get_double(settings, "motion_blur_reduction"));'
+    clamp_line = '    motion_blur_reduction_ = std::clamp(motion_blur_reduction_, 0.0f, 1.0f);'
+    if read_line not in src:
+        raise RuntimeError("Could not find motion_blur_reduction_ settings read in base source.")
+    src = src.replace(
+        read_line,
+        read_line + '\n'
+        '    foreground_expansion_px_ = static_cast<int>(obs_data_get_int(settings, "foreground_expansion_px"));\n'
+        '    near_object_blur_boost_ = static_cast<int>(obs_data_get_int(settings, "near_object_blur_boost"));',
+        1,
     )
-    src = replace_once(
-        src,
-        r'(motion_blur_reduction_ = std::clamp(motion_blur_reduction_, 0.0f, 1.0f);\s*)',
-        r'\1    foreground_expansion_px_ = std::clamp(foreground_expansion_px_, 0, 8);\n'
-        r'    near_object_blur_boost_ = std::clamp(near_object_blur_boost_, 0, 30);\n',
-        "clamp edge protection and near-object blur settings",
+    if clamp_line not in src:
+        raise RuntimeError("Could not find motion_blur_reduction_ clamp in base source.")
+    src = src.replace(
+        clamp_line,
+        clamp_line + '\n'
+        '    foreground_expansion_px_ = std::clamp(foreground_expansion_px_, 0, 8);\n'
+        '    near_object_blur_boost_ = std::clamp(near_object_blur_boost_, 0, 30);',
+        1,
     )
-    adaptive_pattern = (
-        r'(const float t = std::clamp\(\(personHeight - far_person_height_\) /'
-        r'\s*\(near_person_height_ - far_person_height_\), 0.0f, 1.0f\);\s*)'
-        r'target = static_cast<float>\(min_blur_\) \+ t \* static_cast<float>\(max_blur_ - min_blur_\);'
-    )
-    adaptive_replacement = (
-        r'\1target = t <= 0.025f ? 0.0f : static_cast<float>(min_blur_) + '
-        r't * static_cast<float>(max_blur_ - min_blur_);\n'
-        r'            target += static_cast<float>(near_object_blur_boost_) * t * t;'
-    )
-    src = replace_once(src, adaptive_pattern, adaptive_replacement,
-                       "adaptive near-camera blur boost", flags=re.S)
+
+    old_adaptive = '''            const float t = std::clamp((personHeight - far_person_height_) /
+                                       (near_person_height_ - far_person_height_), 0.0f, 1.0f);
+            target = static_cast<float>(min_blur_) + t * static_cast<float>(max_blur_ - min_blur_);'''
+    new_adaptive = '''            const float t = std::clamp((personHeight - far_person_height_) /
+                                       (near_person_height_ - far_person_height_), 0.0f, 1.0f);
+            target = t <= 0.025f
+                ? 0.0f
+                : static_cast<float>(min_blur_) + t * static_cast<float>(max_blur_ - min_blur_);
+            // Additional background blur as the foreground fills the frame.
+            // This is an apparent-size estimate, not true depth sensing.
+            target += static_cast<float>(near_object_blur_boost_) * t * t;'''
+    if old_adaptive not in src:
+        raise RuntimeError("Could not find adaptive blur calculation in base source.")
+    src = src.replace(old_adaptive, new_adaptive, 1)
 
     no_subject_replacement = r"""    if (!hasSubject && auto_blur_) {
         smoothed_blur_ *= 0.55f;
