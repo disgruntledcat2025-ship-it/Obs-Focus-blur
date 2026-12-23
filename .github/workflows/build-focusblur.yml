@@ -64,6 +64,134 @@ jobs:
           Set-Content -LiteralPath $cmakePath -Value $cmakeContent -Encoding utf8
           Write-Host 'Applied MSVC C++20 u8path deprecation compatibility define.'
 
+      - name: Enable AMD DirectML and tune frame processing
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cppPath = '.\project\src\focus_blur_filter.cpp'
+          $mainPath = '.\project\src\plugin-main.cpp'
+          $cpp = Get-Content -LiteralPath $cppPath -Raw
+          $main = Get-Content -LiteralPath $mainPath -Raw
+
+          if ($cpp -notmatch '#include <dml_provider_factory.h>') {
+            $cpp = $cpp.Replace('#include <obs-module.h>', '#include <obs-module.h>' + [Environment]::NewLine + '#include <dml_provider_factory.h>')
+          }
+
+          $oldSession = @'
+                  Ort::SessionOptions options;
+                  options.SetIntraOpNumThreads(2);
+                  options.SetInterOpNumThreads(1);
+                  options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+
+                  session_ = std::make_unique<Ort::Session>(env_, std::filesystem::u8path(path).c_str(), options);
+          '@
+          $newSession = @'
+                  bool usingDirectML = false;
+                  std::string directMLFailure;
+
+                  // Try the primary DirectX adapter first; use CPU if DirectML cannot initialize.
+                  Ort::SessionOptions gpuOptions;
+                  gpuOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+                  gpuOptions.DisableMemPattern();
+                  gpuOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
+
+                  OrtStatus *dmlStatus = OrtSessionOptionsAppendExecutionProvider_DML(gpuOptions, 0);
+                  if (dmlStatus) {
+                      directMLFailure = Ort::GetApi().GetErrorMessage(dmlStatus);
+                      Ort::GetApi().ReleaseStatus(dmlStatus);
+                  } else {
+                      try {
+                          session_ = std::make_unique<Ort::Session>(
+                              env_, std::filesystem::u8path(path).c_str(), gpuOptions);
+                          usingDirectML = true;
+                      } catch (const std::exception &e) {
+                          directMLFailure = e.what();
+                          session_.reset();
+                      }
+                  }
+
+                  if (!session_) {
+                      blog(LOG_WARNING, "[FocusBlur] DirectML GPU unavailable; switching to CPU: %s",
+                           directMLFailure.empty() ? "provider initialization failed" : directMLFailure.c_str());
+                      Ort::SessionOptions cpuOptions;
+                      cpuOptions.SetIntraOpNumThreads(2);
+                      cpuOptions.SetInterOpNumThreads(1);
+                      cpuOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+                      session_ = std::make_unique<Ort::Session>(
+                          env_, std::filesystem::u8path(path).c_str(), cpuOptions);
+                      blog(LOG_INFO, "[FocusBlur] Inference backend: CPU fallback");
+                  } else {
+                      blog(LOG_INFO, "[FocusBlur] Inference backend: DirectML GPU adapter 0");
+                  }
+          '@
+          if (-not $cpp.Contains($oldSession)) { throw 'Could not find ONNX session creation block.' }
+          $cpp = $cpp.Replace($oldSession, $newSession)
+
+          $oldProcessStart = @'
+              cv::Mat original;
+              if (!frameToBgr(*frame, original)) {
+                  if (!logged_unsupported_format_) {
+                      blog(LOG_WARNING, "[FocusBlur] Unsupported camera pixel format (%d); choose NV12, I420, YUY2 or BGRA in the OBS camera source.",
+                           static_cast<int>(frame->format));
+                      logged_unsupported_format_ = true;
+                  }
+                  return frame;
+              }
+          '@
+          $newProcessStart = @'
+              cv::Mat fullResolution;
+              if (!frameToBgr(*frame, fullResolution)) {
+                  if (!logged_unsupported_format_) {
+                      blog(LOG_WARNING, "[FocusBlur] Unsupported camera pixel format (%d); choose NV12, I420, YUY2 or BGRA in the OBS camera source.",
+                           static_cast<int>(frame->format));
+                      logged_unsupported_format_ = true;
+                  }
+                  return frame;
+              }
+
+              // Match the 1280x720 OBS canvas. Processing 2560x1440 adds four
+              // times the pixel work without increasing the final stream detail.
+              const double processingScale = std::min({
+                  1.0,
+                  1280.0 / static_cast<double>(fullResolution.cols),
+                  720.0 / static_cast<double>(fullResolution.rows)
+              });
+              cv::Mat original;
+              if (processingScale < 0.999) {
+                  const cv::Size workSize(
+                      std::max(2, static_cast<int>(std::round(fullResolution.cols * processingScale))),
+                      std::max(2, static_cast<int>(std::round(fullResolution.rows * processingScale))));
+                  cv::resize(fullResolution, original, workSize, 0.0, 0.0, cv::INTER_AREA);
+              } else {
+                  original = fullResolution;
+              }
+
+              auto writeProcessedFrame = [&](const cv::Mat &processed) {
+                  if (processed.size() == fullResolution.size())
+                      return bgrToFrame(processed, *frame);
+                  cv::Mat restored;
+                  cv::resize(processed, restored, fullResolution.size(), 0.0, 0.0, cv::INTER_LINEAR);
+                  return bgrToFrame(restored, *frame);
+              };
+          '@
+          if (-not $cpp.Contains($oldProcessStart)) { throw 'Could not find camera frame conversion block.' }
+          $cpp = $cpp.Replace($oldProcessStart, $newProcessStart)
+
+          $cpp = $cpp.Replace('            bgrToFrame(original, *frame);', '            writeProcessedFrame(original);')
+          $cpp = $cpp.Replace('        bgrToFrame(result, *frame)', '        writeProcessedFrame(result)')
+
+          if (-not $cpp.Contains('processingScale')) { throw '720p processing optimization was not applied.' }
+          if (-not $cpp.Contains('OrtSessionOptionsAppendExecutionProvider_DML')) { throw 'DirectML provider setup was not applied.' }
+
+          $main = $main.Replace('obs_data_set_default_int(settings, "inference_fps", 15);',
+                                'obs_data_set_default_int(settings, "inference_fps", 10);')
+          $main = $main.Replace('obs_properties_add_int_slider(props, "inference_fps", obs_module_text("FocusBlur.InferenceFPS"), 1, 30, 1);',
+                                'obs_properties_add_int_slider(props, "inference_fps", obs_module_text("FocusBlur.InferenceFPS"), 1, 15, 1);')
+
+          Set-Content -LiteralPath $cppPath -Value $cpp -Encoding utf8
+          Set-Content -LiteralPath $mainPath -Value $main -Encoding utf8
+          Write-Host 'Enabled DirectML GPU inference with automatic CPU fallback and 720p frame processing.'
+
       - name: Set localized FocusBlur filter name
         shell: pwsh
         run: |
