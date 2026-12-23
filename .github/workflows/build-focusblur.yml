@@ -333,12 +333,15 @@ jobs:
 
             $obsRoot = 'C:\Soft\Obs\obs-studio'
             if (-not (Test-Path -LiteralPath $obsRoot)) { throw "OBS folder not found: $obsRoot" }
-            $exeCandidates = @(
-              (Join-Path $obsRoot 'bin\64bit\obs64.exe'),
-              (Join-Path $obsRoot 'obs64.exe')
-            )
-            $obsExe = $exeCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-            if (-not $obsExe) { throw "obs64.exe was not found inside $obsRoot. This must be the OBS installation root." }
+            # The OBS executable may be nested or launched by a shortcut/manager.
+            # Its presence is not required to copy the plugin into the supported plugin folders.
+            $obsExe = Get-ChildItem -LiteralPath $obsRoot -Filter 'obs64.exe' -File -Recurse -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+            if ($obsExe) {
+              Write-Host "Found OBS executable: $($obsExe.FullName)"
+            } else {
+              Write-Warning "obs64.exe was not found below $obsRoot; continuing with installation."
+            }
 
             # OBS portable scans <OBS root>\plugins; standard OBS scans ProgramData.
             # Install to both, so this works whether this copy is portable or installed.
