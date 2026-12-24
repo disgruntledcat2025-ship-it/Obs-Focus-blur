@@ -117,6 +117,13 @@ jobs:
           python -m py_compile .\scripts\add_mediapipe_hand_gesture.py
           python .\scripts\add_mediapipe_hand_gesture.py --project-dir .\project
 
+      - name: Refine five-finger gesture and zoom response
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m py_compile .\scripts\refine_gesture_behavior.py
+          python .\scripts\refine_gesture_behavior.py --project-dir .\project
+
       - name: Verify FocusBlur is registered as an OBS filter
         shell: pwsh
         run: |
