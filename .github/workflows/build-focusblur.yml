@@ -124,6 +124,13 @@ jobs:
           python -m py_compile .\scripts\refine_gesture_behavior.py
           python .\scripts\refine_gesture_behavior.py --project-dir .\project
 
+      - name: Stabilize five-finger gesture and anchor zoom to hand position
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m py_compile .\scripts\stabilize_and_anchor_zoom.py
+          python .\scripts\stabilize_and_anchor_zoom.py --project-dir .\project
+
       - name: Verify FocusBlur is registered as an OBS filter
         shell: pwsh
         run: |
