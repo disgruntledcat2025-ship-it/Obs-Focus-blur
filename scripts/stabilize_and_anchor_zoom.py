@@ -237,8 +237,110 @@ def patch(project: Path) -> None:
     print("Applied stricter five-finger confidence, stable-hand dwell, and hand-position anchored zoom.")
 
 
+def smooth_zoom_patch(project: Path) -> None:
+    cpp_path = project / "src" / "focus_blur_filter.cpp"
+    hpp_path = project / "src" / "focus_blur_filter.hpp"
+    main_path = project / "src" / "plugin-main.cpp"
+
+    cpp = cpp_path.read_text(encoding="utf-8-sig")
+    hpp = hpp_path.read_text(encoding="utf-8-sig")
+    main = main_path.read_text(encoding="utf-8-sig")
+
+    # Two ONNX networks currently run synchronously in OBS' frame callback.
+    # Halve the rate and keep the same approximate gesture dwell time.
+    cpp = replace_once(
+        cpp,
+        "now - last_gesture_inference_ >= std::chrono::milliseconds(100))) {",
+        "now - last_gesture_inference_ >= std::chrono::milliseconds(200))) {",
+        "reduce synchronous hand-model inference to 5 Hz",
+    )
+    cpp = replace_once(
+        cpp,
+        "            // The detected palm center must stay within a small region for five\n"
+        "            // consecutive 100 ms inference samples (about half a second).",
+        "            // The detected palm center must stay within a small region for three\n"
+        "            // consecutive 200 ms inference samples (about 0.4 seconds).",
+        "update gesture-stability timing comment",
+    )
+    cpp = replace_once(
+        cpp,
+        "            if (gesture_candidate_frames_ >= 5) {",
+        "            if (gesture_candidate_frames_ >= 3) {",
+        "keep confirmation duration after halving inference frequency",
+    )
+
+    # Ease the zoom velocity in and out instead of abruptly starting/stopping.
+    cpp = replace_once(
+        cpp,
+        "    if (zoom_direction_ != 0) {\n"
+        "        gesture_zoom_ += static_cast<float>(zoom_direction_) * gesture_zoom_speed_ * zoomDt;\n"
+        "        if (gesture_zoom_ >= 2.4f) { gesture_zoom_ = 2.4f; zoom_direction_ = 0; }\n"
+        "        if (gesture_zoom_ <= 1.0f) { gesture_zoom_ = 1.0f; zoom_direction_ = 0; }\n"
+        "    }",
+        "    const float desiredZoomVelocity = static_cast<float>(zoom_direction_) * gesture_zoom_speed_;\n"
+        "    const float velocitySmoothing = 1.0f - std::exp(-zoomDt / 0.22f);\n"
+        "    gesture_zoom_velocity_ += (desiredZoomVelocity - gesture_zoom_velocity_) * velocitySmoothing;\n"
+        "    gesture_zoom_ += gesture_zoom_velocity_ * zoomDt;\n"
+        "    if (gesture_zoom_ >= 2.4f) {\n"
+        "        gesture_zoom_ = 2.4f;\n"
+        "        zoom_direction_ = 0;\n"
+        "        gesture_zoom_velocity_ = 0.0f;\n"
+        "    }\n"
+        "    if (gesture_zoom_ <= 1.0f) {\n"
+        "        gesture_zoom_ = 1.0f;\n"
+        "        zoom_direction_ = 0;\n"
+        "        gesture_zoom_velocity_ = 0.0f;\n"
+        "    }",
+        "smooth zoom acceleration and deceleration",
+    )
+
+    hpp = replace_once(
+        hpp,
+        "    float gesture_zoom_ = 1.0f;\n"
+        "    float gesture_zoom_speed_ = 0.9f;",
+        "    float gesture_zoom_ = 1.0f;\n"
+        "    float gesture_zoom_velocity_ = 0.0f;\n"
+        "    float gesture_zoom_speed_ = 0.9f;",
+        "add zoom velocity smoothing state",
+    )
+    cpp = replace_once(
+        cpp,
+        "    gesture_zoom_speed_ = std::clamp(gesture_zoom_speed_, 0.10f, 0.60f);",
+        "    gesture_zoom_speed_ = std::clamp(gesture_zoom_speed_, 0.10f, 0.45f);",
+        "cap maximum zoom speed to avoid abrupt transitions",
+    )
+    cpp = replace_once(
+        cpp,
+        "        gesture_zoom_ = 1.0f;\n"
+        "        open_palm_active_ = false;",
+        "        gesture_zoom_ = 1.0f;\n"
+        "        gesture_zoom_velocity_ = 0.0f;\n"
+        "        open_palm_active_ = false;",
+        "reset smoothed zoom velocity when gesture zoom is disabled",
+    )
+    main = replace_once(
+        main,
+        'obs_properties_add_float_slider(props, "gesture_zoom_speed_v2", obs_module_text("FocusBlur.GestureZoomSpeed"), 0.10, 0.60, 0.02);',
+        'obs_properties_add_float_slider(props, "gesture_zoom_speed_v2", obs_module_text("FocusBlur.GestureZoomSpeed"), 0.10, 0.45, 0.01);',
+        "match zoom speed control to smoother capped range",
+    )
+
+    if "milliseconds(200)" not in cpp or "gesture_zoom_velocity_" not in cpp:
+        raise RuntimeError("Low-load/smooth zoom changes were not fully applied.")
+    if "gesture_candidate_frames_ >= 3" not in cpp:
+        raise RuntimeError("Gesture dwell confirmation count was not updated.")
+    if "0.10, 0.45, 0.01" not in main:
+        raise RuntimeError("Zoom speed slider range was not updated.")
+
+    cpp_path.write_text(cpp, encoding="utf-8")
+    hpp_path.write_text(hpp, encoding="utf-8")
+    main_path.write_text(main, encoding="utf-8")
+    print("Applied 5 Hz gesture inference and eased zoom acceleration/deceleration.")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--project-dir", type=Path, default=Path("project"))
     args = parser.parse_args()
     patch(args.project_dir)
+    smooth_zoom_patch(args.project_dir)
