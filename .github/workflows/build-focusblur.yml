@@ -110,6 +110,13 @@ jobs:
           python -m py_compile .\scripts\correct_motion_focus_behavior.py
           python .\scripts\correct_motion_focus_behavior.py --project-dir .\project
 
+      - name: Add MediaPipe 21-landmark hand gesture zoom
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m py_compile .\scripts\add_mediapipe_hand_gesture.py
+          python .\scripts\add_mediapipe_hand_gesture.py --project-dir .\project
+
       - name: Verify FocusBlur is registered as an OBS filter
         shell: pwsh
         run: |
@@ -182,6 +189,50 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           & '.\project\scripts\Download-Model.ps1'
+
+      - name: Download verified MediaPipe hand landmark models
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $modelDir = Join-Path $PWD 'project\data\models'
+          New-Item -ItemType Directory -Force -Path $modelDir | Out-Null
+          $models = @(
+            @{
+              Name = 'hand_detector_full.onnx'
+              Url = 'https://huggingface.co/madihoang0310/rfy-hand-landmarker-full-onnx/resolve/main/hand_detector_full.onnx?download=true'
+              Sha256 = '4c0ef5cdb3ba3a89ccc2b8418bd930950e94f398d65bebf498c145305c20aca5'
+              Size = 4589474
+            },
+            @{
+              Name = 'hand_landmarks_detector_full.onnx'
+              Url = 'https://huggingface.co/madihoang0310/rfy-hand-landmarker-full-onnx/resolve/main/hand_landmarks_detector_full.onnx?download=true'
+              Sha256 = 'df3a290ce352688c66a9783a77b0567966abbfddee4673bac90e0e035cbf3aa2'
+              Size = 10903307
+            }
+          )
+          foreach ($model in $models) {
+            $target = Join-Path $modelDir $model.Name
+            Invoke-WebRequest -Uri $model.Url -OutFile $target
+            $item = Get-Item -LiteralPath $target
+            if ($item.Length -ne $model.Size) {
+              throw "$($model.Name) size mismatch: $($item.Length) bytes"
+            }
+            $actual = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $model.Sha256) {
+              throw "$($model.Name) SHA256 mismatch: $actual"
+            }
+            Write-Host "Verified $($model.Name): $actual"
+          }
+          $notice = @'
+          MediaPipe Hand Landmarker ONNX models
+          Source: Google MediaPipe HandLandmarker Full model, converted to ONNX.
+          ONNX conversion repository: https://huggingface.co/madihoang0310/rfy-hand-landmarker-full-onnx
+          License: Apache License 2.0.
+          Files are downloaded during the build and verified by SHA-256.
+          hand_detector_full.onnx: 4c0ef5cdb3ba3a89ccc2b8418bd930950e94f398d65bebf498c145305c20aca5
+          hand_landmarks_detector_full.onnx: df3a290ce352688c66a9783a77b0567966abbfddee4673bac90e0e035cbf3aa2
+          '@
+          Set-Content -LiteralPath (Join-Path $modelDir 'HAND_MODELS_NOTICE.txt') -Value $notice -Encoding utf8
 
       - name: Cache prebuilt OpenCV and ONNX Runtime
         uses: actions/cache@v4
@@ -341,6 +392,15 @@ jobs:
           # OBS 33+ loads <ProgramData>\plugins\<name>\<name>.dll beside data\.
           Copy-Item -LiteralPath $pluginDll -Destination $bundle -Force
 
+          # Include separately verified MediaPipe palm and 21-landmark models.
+          $gestureModelDir = Join-Path $bundle 'data\models'
+          New-Item -ItemType Directory -Force -Path $gestureModelDir | Out-Null
+          foreach ($modelName in @('hand_detector_full.onnx', 'hand_landmarks_detector_full.onnx', 'HAND_MODELS_NOTICE.txt')) {
+            $modelSource = Join-Path $PWD "data\models\$modelName"
+            if (-not (Test-Path -LiteralPath $modelSource)) { throw "Gesture model is missing: $modelSource" }
+            Copy-Item -LiteralPath $modelSource -Destination $gestureModelDir -Force
+          }
+
           # Ship all ONNX Runtime DLLs, including providers_shared when present.
           $onnxDlls = Get-ChildItem -Path $env:ONNXRUNTIME_RUNTIME_DIR -Filter '*.dll' -File
           if ($onnxDlls.Count -eq 0) { throw 'No ONNX Runtime native DLLs found.' }
@@ -377,6 +437,9 @@ jobs:
             (Join-Path $bundle 'opencv_world4140.dll'),
             (Join-Path $bundle 'w32-pthreads.dll'),
             (Join-Path $bundle 'data\models\mediapipe_selfie_segmentation_landscape.onnx'),
+            (Join-Path $bundle 'data\models\hand_detector_full.onnx'),
+            (Join-Path $bundle 'data\models\hand_landmarks_detector_full.onnx'),
+            (Join-Path $bundle 'data\models\HAND_MODELS_NOTICE.txt'),
             (Join-Path $bundle 'data\locale\ru-RU.ini')
           )
           foreach ($path in $required) { if (-not (Test-Path $path)) { throw "Package verification failed: $path" } }
@@ -437,6 +500,9 @@ jobs:
               'opencv_world4140.dll',
               'w32-pthreads.dll',
               'data\models\mediapipe_selfie_segmentation_landscape.onnx',
+              'data\models\hand_detector_full.onnx',
+              'data\models\hand_landmarks_detector_full.onnx',
+              'data\models\HAND_MODELS_NOTICE.txt',
               'data\locale\ru-RU.ini'
             )) {
               $sourceFile = Join-Path $sourceDir $relative
@@ -491,6 +557,9 @@ jobs:
                 'opencv_world4140.dll',
                 'w32-pthreads.dll',
                 'data\models\mediapipe_selfie_segmentation_landscape.onnx',
+                'data\models\hand_detector_full.onnx',
+                'data\models\hand_landmarks_detector_full.onnx',
+                'data\models\HAND_MODELS_NOTICE.txt',
                 'data\locale\ru-RU.ini'
               )) {
                 $check = Join-Path $destination $relative
@@ -536,6 +605,7 @@ jobs:
           3. Run Install.bat and approve the administrator prompt.
           4. Start OBS. Open Tools > Plugin Manager and confirm FocusBlur is listed.
           5. Right-click your webcam source > Filters > + > FocusBlur — размытие фона.
+          6. Optional gesture zoom: show an open five-finger palm to zoom in; remove it to stop; show it again to zoom out.
 
           OBS 33+ location:
           C:\ProgramData\obs-studio\plugins\focusblur\focusblur.dll
