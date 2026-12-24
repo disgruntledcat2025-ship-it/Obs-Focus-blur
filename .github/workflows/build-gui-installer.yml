@@ -25,9 +25,9 @@ jobs:
         with:
           name: FocusBlur-OBS-Windows-x64
           path: payload
-          repository: \${{ github.repository }}
+          repository: disgruntledcat2025-ship-it/Obs-Focus-blur
           run-id: 51531734710
-          github-token: \${{ secrets.GITHUB_TOKEN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify plugin payload
         shell: pwsh
@@ -58,7 +58,7 @@ jobs:
         shell: pwsh
         run: |
           choco install innosetup --yes --no-progress
-          $iscc = Join-Path \${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           if (-not (Test-Path -LiteralPath $iscc)) {
             throw "Inno Setup compiler not found at $iscc"
           }
