@@ -131,6 +131,13 @@ jobs:
           python -m py_compile .\scripts\stabilize_and_anchor_zoom.py
           python .\scripts\stabilize_and_anchor_zoom.py --project-dir .\project
 
+      - name: Run hand tracking asynchronously and smooth zoom follow
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m py_compile .\scripts\async_smooth_hand_tracking.py
+          python .\scripts\async_smooth_hand_tracking.py --project-dir .\project
+
       - name: Verify FocusBlur is registered as an OBS filter
         shell: pwsh
         run: |
