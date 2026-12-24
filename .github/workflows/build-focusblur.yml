@@ -110,20 +110,6 @@ jobs:
           python -m py_compile .\scripts\correct_motion_focus_behavior.py
           python .\scripts\correct_motion_focus_behavior.py --project-dir .\project
 
-      - name: Add open-palm gesture zoom and strong autofocus blur
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          python -m py_compile .\scripts\add_gesture_zoom_focus.py
-          python .\scripts\add_gesture_zoom_focus.py --project-dir .\project
-
-      - name: Fix palm gesture detection and prevent startup auto zoom
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          python -m py_compile .\scripts\fix_gesture_zoom.py
-          python .\scripts\fix_gesture_zoom.py --project-dir .\project
-
       - name: Verify FocusBlur is registered as an OBS filter
         shell: pwsh
         run: |
