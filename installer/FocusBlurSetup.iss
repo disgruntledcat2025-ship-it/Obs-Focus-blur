@@ -1,15 +1,15 @@
 #define MyAppName "FocusBlur"
-#define MyAppVersion "50"
+#define MyAppVersion "51"
 #define MyAppPublisher "FocusBlur"
 
 [Setup]
-AppId=FocusBlur.RollbackVersion50
+AppId=FocusBlur.GestureStrictV51
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-VersionInfoVersion=50.0.0.0
+VersionInfoVersion=51.0.0.0
 VersionInfoProductName=FocusBlur OBS Plugin
-VersionInfoDescription=FocusBlur graphical installer, rollback build 50
+VersionInfoDescription=FocusBlur graphical installer, strict gesture build 51
 DefaultDirName={autopf}\obs-studio
 DisableProgramGroupPage=yes
 Uninstallable=no
@@ -17,7 +17,7 @@ PrivilegesRequired=admin
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 OutputDir=..\out
-OutputBaseFilename=FocusBlur-Setup-v50
+OutputBaseFilename=FocusBlur-Setup-v51
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
@@ -31,7 +31,7 @@ ChangesEnvironment=no
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [Messages]
-russian.WelcomeLabel2=Этот мастер установит FocusBlur для OBS Studio (рабочая версия 50).%n%nПеред установкой полностью закрой OBS Studio.%n%nНажми «Далее», чтобы выбрать папку OBS.
+russian.WelcomeLabel2=Этот мастер установит FocusBlur для OBS Studio (рабочая версия 51).%n%nПеред установкой полностью закрой OBS Studio.%n%nНажми «Далее», чтобы выбрать папку OBS.
 russian.FinishedHeadingLabel=FocusBlur успешно установлен
 russian.FinishedLabel=Установка завершена.%n%nОткрой OBS Studio, выбери источник камеры → Фильтры → «+» и добавь FocusBlur — размытие фона.
 

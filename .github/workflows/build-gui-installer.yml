@@ -1,4 +1,4 @@
-name: Build FocusBlur v50 GUI installer
+name: Build FocusBlur v51 GUI installer
 
 on:
   push:
@@ -6,7 +6,6 @@ on:
       - installer/gui-v50
     paths:
       - '.github/workflows/build-gui-installer.yml'
-      - 'installer/FocusBlurSetup.iss'
   workflow_dispatch:
 
 permissions:
@@ -20,13 +19,13 @@ jobs:
       - name: Checkout installer source
         uses: actions/checkout@v4
 
-      - name: Download exact working FocusBlur v50 package
+      - name: Download exact tuned FocusBlur v51 package
         uses: actions/download-artifact@v4
         with:
           name: FocusBlur-OBS-Windows-x64
           path: payload
           repository: disgruntledcat2025-ship-it/Obs-Focus-blur
-          run-id: 51531734710
+          run-id: 51913647867
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify plugin payload
@@ -50,7 +49,7 @@ jobs:
               throw "Required build-50 file is missing: $path"
             }
           }
-          Write-Host 'Verified FocusBlur build #50 payload.'
+          Write-Host 'Verified FocusBlur build #51 payload.'
           Get-FileHash .\payload\focusblur.dll -Algorithm SHA256
           Get-FileHash .\payload\data\models\hand_landmarks_detector_full.onnx -Algorithm SHA256
 
@@ -72,7 +71,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "Inno Setup compiler failed with exit code $LASTEXITCODE"
           }
-          $setup = '.\out\FocusBlur-Setup-v50.exe'
+          $setup = '.\out\FocusBlur-Setup-v51.exe'
           if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) {
             throw 'Installer EXE was not created.'
           }
@@ -86,8 +85,8 @@ jobs:
       - name: Upload standalone installer EXE
         uses: actions/upload-artifact@v4
         with:
-          name: FocusBlur-Setup-v50
-          path: out/FocusBlur-Setup-v50.exe
+          name: FocusBlur-Setup-v51
+          path: out/FocusBlur-Setup-v51.exe
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
