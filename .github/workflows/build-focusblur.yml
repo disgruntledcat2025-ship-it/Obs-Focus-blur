@@ -2,7 +2,7 @@ name: Build FocusBlur for OBS
 
 on:
   push:
-    branches: [main]
+    branches: [main, installer/gui-v50]
   workflow_dispatch:
 
 concurrency:
@@ -123,6 +123,13 @@ jobs:
           $ErrorActionPreference = 'Stop'
           python -m py_compile .\scripts\refine_gesture_behavior.py
           python .\scripts\refine_gesture_behavior.py --project-dir .\project
+
+      - name: Require deliberate five-finger gesture and reject incidental hand movement
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m py_compile .\scripts\reduce_false_gesture_triggers.py
+          python .\scripts\reduce_false_gesture_triggers.py --project-dir .\project
 
       - name: Verify FocusBlur is registered as an OBS filter
         shell: pwsh
