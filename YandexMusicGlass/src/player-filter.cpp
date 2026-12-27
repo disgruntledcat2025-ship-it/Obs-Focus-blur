@@ -856,9 +856,11 @@ void filterRender(void *opaque, gs_effect_t *)
         return;
     }
 
+    gs_projection_push();
     gs_ortho(0.0f, static_cast<float>(frameWidth),
              0.0f, static_cast<float>(frameHeight), -100.0f, 100.0f);
     obs_source_video_render(background);
+    gs_projection_pop();
     gs_texrender_end(data->backgroundRender);
     gs_texture_t *backgroundTexture = gs_texrender_get_texture(data->backgroundRender);
 
