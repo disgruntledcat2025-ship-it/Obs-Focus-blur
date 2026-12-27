@@ -467,8 +467,10 @@ EditorDock::EditorDock(QWidget *parent) : QWidget(parent) {
     auto *flags = new QHBoxLayout();
     enabled_ = new QCheckBox("Активна", side);
     invert_ = new QCheckBox("Инверсия", side);
+    subtractContour_ = new QCheckBox("Вычитать новый контур", side);
     flags->addWidget(enabled_);
     flags->addWidget(invert_);
+    flags->addWidget(subtractContour_);
     sideLayout->addLayout(flags);
 
     auto *scrollContents = new QWidget(side);
@@ -737,8 +739,11 @@ void EditorDock::addContour() {
     if (!currentState_) return;
     {
         std::lock_guard<std::mutex> lock(currentState_->mutex);
-        if (auto *r = selectedRegionLocked(*currentState_))
-            r->contours.append(Contour{});
+        if (auto *r = selectedRegionLocked(*currentState_)) {
+            Contour contour;
+            contour.subtract = subtractContour_ && subtractContour_->isChecked();
+            r->contours.append(contour);
+        }
         ++currentState_->revision;
     }
     markChanged();
