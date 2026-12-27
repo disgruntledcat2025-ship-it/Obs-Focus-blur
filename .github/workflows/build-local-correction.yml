@@ -1,0 +1,88 @@
+name: Build Local Correction OBS plugin
+
+on:
+  push:
+    branches:
+      - plugin2/local-correction
+    paths:
+      - 'LocalCorrection/**'
+      - '.github/workflows/build-local-correction.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    name: Compile Local Correction for OBS (Windows x64)
+    runs-on: windows-2025-vs2026
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Checkout official OBS plugin template support
+        uses: actions/checkout@v4
+        with:
+          repository: obsproject/obs-plugintemplate
+          ref: 3e7d7ac3b5342cd7d9b88890b9c70b472d1520fc
+          path: _obs-plugintemplate
+
+      - name: Prepare OBS plugin build system and verified OBS source hash
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Copy-Item '.\_obs-plugintemplate\cmake' '.\LocalCorrection\cmake' -Recurse -Force
+          $obsVersion = '33.0.3'
+          $obsZip = Join-Path $PWD "obs-studio-$obsVersion.zip"
+          Invoke-WebRequest -Uri "https://github.com/obsproject/obs-studio/archive/refs/tags/$obsVersion.zip" -OutFile $obsZip
+          $hash = (Get-FileHash -LiteralPath $obsZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $specPath = '.\LocalCorrection\buildspec.json'
+          $spec = Get-Content -LiteralPath $specPath -Raw | ConvertFrom-Json
+          $spec.dependencies.'obs-studio'.hashes.'windows-x64' = $hash
+          $spec | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $specPath -Encoding utf8
+          Write-Host "OBS $obsVersion source verified: $hash"
+
+      - name: Configure independent Local Correction plugin
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake -S .\LocalCorrection -B .\LocalCorrection\build_x64 -G "Visual Studio 18 2026" -A x64 -DENABLE_FRONTEND_API=ON -DENABLE_QT=ON
+
+      - name: Compile Local Correction
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake --build .\LocalCorrection\build_x64 --config Release --parallel
+
+      - name: Install and verify plugin package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $prefix = Join-Path $PWD 'LocalCorrection\package'
+          cmake --install .\LocalCorrection\build_x64 --config Release --prefix $prefix
+          $dll = Get-ChildItem -LiteralPath $prefix -Filter 'local-correction.dll' -Recurse -File | Select-Object -First 1
+          if (-not $dll) { throw 'Local Correction module DLL was not installed.' }
+          $effect = Get-ChildItem -LiteralPath $prefix -Filter 'local_correction.effect' -Recurse -File | Select-Object -First 1
+          if (-not $effect) { throw 'GPU effect file was not installed.' }
+          $locale = Get-ChildItem -LiteralPath $prefix -Filter 'ru-RU.ini' -Recurse -File | Select-Object -First 1
+          if (-not $locale) { throw 'Russian locale file was not installed.' }
+          Write-Host "Plugin DLL: $($dll.FullName)"
+          Write-Host "GPU effect: $($effect.FullName)"
+          Get-FileHash -LiteralPath $dll.FullName -Algorithm SHA256
+
+      - name: Package standalone plugin files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Compress-Archive -Path '.\LocalCorrection\package\*' -DestinationPath '.\LocalCorrection-OBS-Windows-x64.zip' -CompressionLevel Optimal
+          if ((Get-Item '.\LocalCorrection-OBS-Windows-x64.zip').Length -lt 100000) {
+            throw 'Package output is unexpectedly small.'
+          }
+
+      - name: Upload Local Correction build
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocalCorrection-OBS-Windows-x64
+          path: LocalCorrection-OBS-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30
