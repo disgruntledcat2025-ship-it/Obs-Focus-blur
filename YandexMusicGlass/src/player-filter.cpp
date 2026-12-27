@@ -35,6 +35,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <unordered_set>
 
 namespace ymgp {
 namespace {
@@ -67,6 +68,9 @@ struct PlayerState {
 
 struct FilterData {
     obs_source_t *source = nullptr;
+    obs_source_t *backgroundScene = nullptr;
+    gs_texrender_t *backgroundRender = nullptr;
+    bool recursionWarned = false;
 
     std::mutex mutex;
     std::condition_variable wake;
@@ -161,55 +165,6 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
     p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing |
                      QPainter::SmoothPixmapTransform, true);
 
-    const QRectF panel(12, 12, 1176, 796);
-    QPainterPath panelPath;
-    panelPath.addRoundedRect(panel, 72, 72);
-
-    // Subtle blue aura and a narrow glass edge.
-    for (int i = 7; i >= 1; --i) {
-        const int alpha = 2 + (8 - i) * 2;
-        p.setPen(QPen(QColor(90, 178, 255, alpha), i * 2.0));
-        p.setBrush(Qt::NoBrush);
-        p.drawRoundedRect(panel.adjusted(-i * 1.5, -i * 1.5, i * 1.5, i * 1.5),
-                          76 + i, 76 + i);
-    }
-
-    QLinearGradient glass(panel.topLeft(), panel.bottomRight());
-    glass.setColorAt(0.0, QColor(229, 244, 255, 105));
-    glass.setColorAt(0.28, QColor(124, 190, 239, 72));
-    glass.setColorAt(0.62, QColor(19, 75, 192, 118));
-    glass.setColorAt(1.0, QColor(44, 142, 236, 91));
-    p.fillPath(panelPath, glass);
-
-    p.save();
-    p.setClipPath(panelPath);
-
-    QRadialGradient highlight(QPointF(335, 55), 820);
-    highlight.setColorAt(0.0, QColor(255, 255, 255, 96));
-    highlight.setColorAt(0.42, QColor(199, 235, 255, 35));
-    highlight.setColorAt(1.0, QColor(255, 255, 255, 0));
-    p.fillRect(panel, highlight);
-
-    QLinearGradient blueSweep(0, 210, 1200, 480);
-    blueSweep.setColorAt(0.0, QColor(255, 255, 255, 8));
-    blueSweep.setColorAt(0.35, QColor(32, 107, 245, 62));
-    blueSweep.setColorAt(0.7, QColor(10, 59, 196, 105));
-    blueSweep.setColorAt(1.0, QColor(118, 202, 255, 30));
-    p.fillRect(panel, blueSweep);
-
-    QPainterPath reflection;
-    reflection.moveTo(20, 35);
-    reflection.cubicTo(260, 15, 470, 70, 685, 24);
-    reflection.cubicTo(850, -3, 1050, 42, 1180, 68);
-    reflection.lineTo(1180, 120);
-    reflection.cubicTo(890, 75, 570, 96, 310, 85);
-    reflection.cubicTo(160, 80, 75, 100, 20, 110);
-    reflection.closeSubpath();
-    QLinearGradient reflectionGradient(0, 20, 0, 130);
-    reflectionGradient.setColorAt(0.0, QColor(255, 255, 255, 70));
-    reflectionGradient.setColorAt(1.0, QColor(255, 255, 255, 0));
-    p.fillPath(reflection, reflectionGradient);
-
     const QRectF coverRect(82, 104, 248, 248);
     const QImage cover = cropSquare(state.cover, 248);
     QPainterPath coverPath;
@@ -230,8 +185,7 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
     }
     p.restore();
 
-    // Fine glass highlight around the cover tile.
-    p.setPen(QPen(QColor(255, 255, 255, 85), 1.3));
+    p.setPen(QPen(QColor(255, 255, 255, 95), 1.5));
     p.setBrush(Qt::NoBrush);
     p.drawPath(coverPath);
 
@@ -256,7 +210,6 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
     p.drawText(QRectF(392, 174, 725, 58), Qt::AlignLeft | Qt::AlignVCenter,
                artistMetrics.elidedText(artist, Qt::ElideRight, 720));
 
-    // Timeline: Windows updates the real position; no local fake playback state.
     const double duration = std::max(0.0, state.duration);
     const double position = duration > 0.0 ? std::clamp(state.position, 0.0, duration) : 0.0;
     const double progress = duration > 0.0 ? position / duration : 0.0;
@@ -271,7 +224,7 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
 
     const QRectF bar(105, 565, 990, 9);
     p.setPen(Qt::NoPen);
-    p.setBrush(QColor(235, 246, 255, 85));
+    p.setBrush(QColor(235, 246, 255, 185));
     p.drawRoundedRect(bar, 5, 5);
     QRectF filled = bar;
     filled.setWidth(bar.width() * progress);
@@ -287,19 +240,13 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
     for (int i = 0; i < 3; ++i) {
         if (hoverButton == i) {
             p.setPen(Qt::NoPen);
-            p.setBrush(QColor(255, 255, 255, 32));
+            p.setBrush(QColor(255, 255, 255, 48));
             p.drawEllipse(centers[i], 45, 45);
         }
     }
     drawPrevious(p, centers[0]);
     drawPause(p, centers[1]);
     drawNext(p, centers[2]);
-
-    p.restore();
-
-    p.setPen(QPen(QColor(242, 251, 255, 112), 1.6));
-    p.setBrush(Qt::NoBrush);
-    p.drawPath(panelPath);
 
     return image;
 }
@@ -641,6 +588,16 @@ void *filterCreate(obs_data_t *settings, obs_source_t *source)
     data->widthPercent = static_cast<int>(obs_data_get_int(settings, "width_percent"));
     data->blurStrength = static_cast<int>(obs_data_get_int(settings, "blur_strength"));
     data->fadeMs = static_cast<int>(obs_data_get_int(settings, "fade_ms"));
+
+    const char *backgroundName = obs_data_get_string(settings, "background_scene");
+    if (backgroundName && backgroundName[0]) {
+        obs_source_t *candidate = obs_get_source_by_name(backgroundName);
+        if (candidate && obs_source_is_scene(candidate))
+            data->backgroundScene = candidate;
+        else if (candidate)
+            obs_source_release(candidate);
+    }
+
     data->overlay = drawPlayerCard(data->state, -1);
     data->worker = std::thread(mediaWorker, data);
     return data;
@@ -661,8 +618,14 @@ void filterDestroy(void *opaque)
     if (data->widgetTexture)
         gs_texture_destroy(data->widgetTexture);
     data->widgetTexture = nullptr;
+    if (data->backgroundRender)
+        gs_texrender_destroy(data->backgroundRender);
+    data->backgroundRender = nullptr;
     obs_leave_graphics();
 
+    if (data->backgroundScene)
+        obs_source_release(data->backgroundScene);
+    data->backgroundScene = nullptr;
     delete data;
 }
 
@@ -672,8 +635,23 @@ void filterUpdate(void *opaque, obs_data_t *settings)
     if (!data)
         return;
 
+    const char *backgroundName = obs_data_get_string(settings, "background_scene");
+    obs_source_t *newBackground = nullptr;
+    if (backgroundName && backgroundName[0]) {
+        obs_source_t *candidate = obs_get_source_by_name(backgroundName);
+        if (candidate && obs_source_is_scene(candidate))
+            newBackground = candidate;
+        else if (candidate)
+            obs_source_release(candidate);
+    }
+
+    obs_source_t *oldBackground = nullptr;
     {
         std::lock_guard<std::mutex> lock(data->mutex);
+        oldBackground = data->backgroundScene;
+        data->backgroundScene = newBackground;
+        data->recursionWarned = false;
+
         data->sourceMode = static_cast<int>(obs_data_get_int(settings, "source_mode"));
         data->xPercent = static_cast<int>(obs_data_get_int(settings, "x_percent"));
         data->yPercent = static_cast<int>(obs_data_get_int(settings, "y_percent"));
@@ -681,11 +659,15 @@ void filterUpdate(void *opaque, obs_data_t *settings)
         data->blurStrength = static_cast<int>(obs_data_get_int(settings, "blur_strength"));
         data->fadeMs = static_cast<int>(obs_data_get_int(settings, "fade_ms"));
     }
+    if (oldBackground)
+        obs_source_release(oldBackground);
+
     data->wake.notify_one();
 }
 
 void filterDefaults(obs_data_t *settings)
 {
+    obs_data_set_default_string(settings, "background_scene", "");
     obs_data_set_default_int(settings, "source_mode", 0);
     obs_data_set_default_int(settings, "x_percent", 5);
     obs_data_set_default_int(settings, "y_percent", 5);
@@ -694,9 +676,27 @@ void filterDefaults(obs_data_t *settings)
     obs_data_set_default_int(settings, "fade_ms", 360);
 }
 
+bool addSceneToList(void *param, obs_source_t *source)
+{
+    auto *property = static_cast<obs_property_t *>(param);
+    if (!obs_source_is_scene(source))
+        return true;
+
+    const char *name = obs_source_get_name(source);
+    if (name && name[0])
+        obs_property_list_add_string(property, name, name);
+    return true;
+}
+
 obs_properties_t *filterProperties(void *)
 {
     obs_properties_t *properties = obs_properties_create();
+
+    obs_property_t *background = obs_properties_add_list(
+        properties, "background_scene", "Фоновая сцена (та же сцена должна быть под плеером)",
+        OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+    obs_property_list_add_string(background, "— выбери фоновую сцену —", "");
+    obs_enum_sources(addSceneToList, background);
 
     obs_property_t *sourceMode = obs_properties_add_list(
         properties, "source_mode", "Источник медиасессии",
@@ -737,35 +737,73 @@ void filterTick(void *opaque, float seconds)
         data->opacity = std::max(0.0f, data->opacity - step);
 }
 
+uint32_t filterGetWidth(void *opaque)
+{
+    auto *data = static_cast<FilterData *>(opaque);
+    if (!data)
+        return 1920;
+    std::lock_guard<std::mutex> lock(data->mutex);
+    return data->backgroundScene ? std::max(1u, obs_source_get_width(data->backgroundScene)) : 1920u;
+}
+
+uint32_t filterGetHeight(void *opaque)
+{
+    auto *data = static_cast<FilterData *>(opaque);
+    if (!data)
+        return 1080;
+    std::lock_guard<std::mutex> lock(data->mutex);
+    return data->backgroundScene ? std::max(1u, obs_source_get_height(data->backgroundScene)) : 1080u;
+}
+
+bool sceneContainsSource(obs_source_t *sceneSource, obs_source_t *target,
+                         int depth, std::unordered_set<obs_source_t *> &visited)
+{
+    if (!sceneSource || sceneSource == target)
+        return sceneSource == target;
+    if (depth > 16 || !obs_source_is_scene(sceneSource) || !visited.insert(sceneSource).second)
+        return false;
+
+    obs_scene_t *scene = obs_scene_from_source(sceneSource);
+    if (!scene)
+        return false;
+
+    struct Context {
+        obs_source_t *target;
+        int depth;
+        std::unordered_set<obs_source_t *> *visited;
+        bool found;
+    } context{target, depth, &visited, false};
+
+    obs_scene_enum_items(scene, [](obs_scene_t *, obs_sceneitem_t *item, void *param) -> bool {
+        auto *ctx = static_cast<Context *>(param);
+        obs_source_t *child = obs_sceneitem_get_source(item);
+        if (child && sceneContainsSource(child, ctx->target, ctx->depth + 1, *ctx->visited)) {
+            ctx->found = true;
+            return false;
+        }
+        return true;
+    }, &context);
+
+    return context.found;
+}
+
 void filterRender(void *opaque, gs_effect_t *)
 {
     auto *data = static_cast<FilterData *>(opaque);
-    if (!data || !g_effect || data->opacity <= 0.001f) {
-        if (data)
-            obs_source_skip_video_filter(data->source);
+    if (!data || !g_effect || data->opacity <= 0.001f)
         return;
-    }
 
-    obs_source_t *target = obs_filter_get_target(data->source);
-    if (!target) {
-        obs_source_skip_video_filter(data->source);
-        return;
-    }
-
-    const uint32_t frameWidth = obs_source_get_width(target);
-    const uint32_t frameHeight = obs_source_get_height(target);
-    if (frameWidth == 0 || frameHeight == 0) {
-        obs_source_skip_video_filter(data->source);
-        return;
-    }
-
+    obs_source_t *background = nullptr;
     QImage overlay;
     uint64_t revision = 0;
+    uint32_t frameWidth = 1920, frameHeight = 1080;
     int xPercent = 5, yPercent = 5, widthPercent = 47, blurStrength = 82;
+    bool recursionWarning = false;
+
     {
         std::lock_guard<std::mutex> lock(data->mutex);
-        data->frameWidth = frameWidth;
-        data->frameHeight = frameHeight;
+        if (data->backgroundScene)
+            background = obs_source_get_ref(data->backgroundScene);
         overlay = data->overlay;
         revision = data->overlayRevision;
         xPercent = data->xPercent;
@@ -774,8 +812,58 @@ void filterRender(void *opaque, gs_effect_t *)
         blurStrength = data->blurStrength;
     }
 
-    if (overlay.isNull()) {
-        obs_source_skip_video_filter(data->source);
+    if (!background)
+        return;
+
+    frameWidth = obs_source_get_width(background);
+    frameHeight = obs_source_get_height(background);
+    if (frameWidth == 0 || frameHeight == 0) {
+        obs_source_release(background);
+        return;
+    }
+
+    std::unordered_set<obs_source_t *> visited;
+    const bool recursive = sceneContainsSource(background, data->source, 0, visited);
+    if (recursive) {
+        {
+            std::lock_guard<std::mutex> lock(data->mutex);
+            recursionWarning = !data->recursionWarned;
+            data->recursionWarned = true;
+        }
+        if (recursionWarning) {
+            blog(LOG_WARNING, "[YandexMusicGlass] The selected background scene contains the player source. Select a separate background scene to avoid recursive rendering.");
+        }
+        obs_source_release(background);
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(data->mutex);
+        data->frameWidth = frameWidth;
+        data->frameHeight = frameHeight;
+    }
+
+    if (!data->backgroundRender)
+        data->backgroundRender = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+    if (!data->backgroundRender) {
+        obs_source_release(background);
+        return;
+    }
+
+    gs_texrender_reset(data->backgroundRender);
+    if (!gs_texrender_begin(data->backgroundRender, frameWidth, frameHeight)) {
+        obs_source_release(background);
+        return;
+    }
+
+    gs_ortho(0.0f, static_cast<float>(frameWidth),
+             0.0f, static_cast<float>(frameHeight), -100.0f, 100.0f);
+    obs_source_video_render(background);
+    gs_texrender_end(data->backgroundRender);
+    gs_texture_t *backgroundTexture = gs_texrender_get_texture(data->backgroundRender);
+
+    if (!backgroundTexture || overlay.isNull()) {
+        obs_source_release(background);
         return;
     }
 
@@ -784,7 +872,7 @@ void filterRender(void *opaque, gs_effect_t *)
         data->uploadedRevision = 0;
     }
     if (!data->widgetTexture) {
-        obs_source_skip_video_filter(data->source);
+        obs_source_release(background);
         return;
     }
 
@@ -813,9 +901,7 @@ void filterRender(void *opaque, gs_effect_t *)
     vec2_set(&inverseSize, 1.0f / static_cast<float>(frameWidth),
              1.0f / static_cast<float>(frameHeight));
 
-    if (!obs_source_process_filter_begin(data->source, GS_RGBA, OBS_ALLOW_DIRECT_RENDERING))
-        return;
-
+    gs_effect_set_texture(gs_effect_get_param_by_name(g_effect, "image"), backgroundTexture);
     gs_effect_set_texture(gs_effect_get_param_by_name(g_effect, "widget"), data->widgetTexture);
     gs_effect_set_vec4(gs_effect_get_param_by_name(g_effect, "playerRect"), &rect);
     gs_effect_set_vec2(gs_effect_get_param_by_name(g_effect, "inverseFrameSize"), &inverseSize);
@@ -823,7 +909,10 @@ void filterRender(void *opaque, gs_effect_t *)
                         20.0f * static_cast<float>(blurStrength) / 100.0f);
     gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "opacity"), data->opacity);
 
-    obs_source_process_filter_end(data->source, g_effect, frameWidth, frameHeight);
+    while (gs_effect_loop(g_effect, "Draw"))
+        gs_draw_sprite(backgroundTexture, 0, frameWidth, frameHeight);
+
+    obs_source_release(background);
 }
 
 void filterMouseClick(void *opaque, const obs_mouse_event *event,
@@ -885,18 +974,49 @@ const char *filterName(void *)
     return obs_module_text("YandexMusicGlass.Name");
 }
 
+int64_t filterMediaDuration(void *opaque)
+{
+    auto *data = static_cast<FilterData *>(opaque);
+    if (!data)
+        return 0;
+    std::lock_guard<std::mutex> lock(data->mutex);
+    return static_cast<int64_t>(std::max(0.0, data->state.duration) * 1000.0);
+}
+
+int64_t filterMediaTime(void *opaque)
+{
+    auto *data = static_cast<FilterData *>(opaque);
+    if (!data)
+        return 0;
+    std::lock_guard<std::mutex> lock(data->mutex);
+    return static_cast<int64_t>(std::max(0.0, data->state.position) * 1000.0);
+}
+
+obs_media_state filterMediaState(void *opaque)
+{
+    auto *data = static_cast<FilterData *>(opaque);
+    if (!data)
+        return OBS_MEDIA_STATE_NONE;
+    std::lock_guard<std::mutex> lock(data->mutex);
+    if (data->state.title.isEmpty())
+        return OBS_MEDIA_STATE_NONE;
+    return data->state.playing ? OBS_MEDIA_STATE_PLAYING : OBS_MEDIA_STATE_PAUSED;
+}
+
 obs_source_info makeFilterInfo()
 {
     obs_source_info info{};
     info.id = "yandex_music_glass_player";
-    info.type = OBS_SOURCE_TYPE_FILTER;
-    info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_INTERACTION;
+    info.type = OBS_SOURCE_TYPE_INPUT;
+    info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_INTERACTION | OBS_SOURCE_CONTROLLABLE_MEDIA;
     info.get_name = filterName;
     info.create = filterCreate;
     info.destroy = filterDestroy;
     info.update = filterUpdate;
     info.get_defaults = filterDefaults;
     info.get_properties = filterProperties;
+    info.get_width = filterGetWidth;
+    info.get_height = filterGetHeight;
     info.video_tick = filterTick;
     info.video_render = filterRender;
     info.mouse_click = filterMouseClick;
@@ -904,10 +1024,15 @@ obs_source_info makeFilterInfo()
     info.media_play_pause = filterMediaPlayPause;
     info.media_next = filterMediaNext;
     info.media_previous = filterMediaPrevious;
+    info.media_get_duration = filterMediaDuration;
+    info.media_get_time = filterMediaTime;
+    info.media_get_state = filterMediaState;
     return info;
 }
 
 obs_source_info g_filterInfo = makeFilterInfo();
+
+obs_source_info g_filterInfo = makeFilterInfo();obs_source_info g_filterInfo = makeFilterInfo();
 
 } // namespace
 
