@@ -597,6 +597,23 @@ void EditorDock::setCurrentState(const FilterStatePtr &state) {
     refreshRegionList();
     refreshControls();
 }
+void EditorDock::refreshCurrentState() {
+    if (!currentState_) return;
+    QString snapshot;
+    QString id;
+    {
+        std::lock_guard<std::mutex> lock(currentState_->mutex);
+        id = currentState_->id;
+        snapshot = serializeRegions(currentState_->regions);
+    }
+    historyCurrent_[id] = snapshot;
+    undoHistory_[id].clear();
+    redoHistory_[id].clear();
+    refreshRegionList();
+    refreshControls();
+    canvas_->update();
+}
+
 void EditorDock::refreshTargets() {
     const auto found = registeredFilterStates();
     bool same = found.size() == states_.size();
