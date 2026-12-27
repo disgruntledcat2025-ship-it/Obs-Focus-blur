@@ -219,11 +219,13 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
     p.setBrush(Qt::NoBrush);
     p.drawPath(coverPath);
 
-    const QString title = state.title.isEmpty()
-        ? QStringLiteral("Ожидание Яндекс Музыки")
+    const QString title = state.title.trimmed().isEmpty()
+        ? (state.playing ? QStringLiteral("Яндекс Музыка")
+                         : QStringLiteral("Ожидание Яндекс Музыки"))
         : state.title;
-    const QString artist = state.artist.isEmpty()
-        ? QStringLiteral("Запусти воспроизведение")
+    const QString artist = state.artist.trimmed().isEmpty()
+        ? (state.playing ? QStringLiteral("Получаем информацию о треке")
+                         : QStringLiteral("Запусти воспроизведение"))
         : state.artist;
 
     QFont titleFont(QStringLiteral("Segoe UI"), 43, QFont::DemiBold);
@@ -381,7 +383,9 @@ void setFrame(FilterData *data, const PlayerState &state)
         data->state = state;
         data->overlay = std::move(frame);
         ++data->overlayRevision;
-        data->targetVisible = state.playing && !state.title.trimmed().isEmpty();
+        // Playback state is authoritative. Metadata may arrive a little later;
+        // do not hide the entire card just because title/artist are still empty.
+        data->targetVisible = state.playing;
     }
 }
 
