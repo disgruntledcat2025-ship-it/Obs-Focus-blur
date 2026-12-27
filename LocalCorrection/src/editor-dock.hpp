@@ -24,6 +24,7 @@ public:
     void setPenMode(bool enabled);
     std::function<void()> onChanged;
     std::function<void(const QString &)> onMessage;
+    std::function<void(int)> onRegionCreated;
 
 protected:
     void paintEvent(QPaintEvent *event) override;
