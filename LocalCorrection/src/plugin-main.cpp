@@ -42,11 +42,11 @@ bool obs_module_load(void) {
     if (!obs_frontend_add_dock_by_id("local-correction-editor", "Локальная коррекция", editor)) {
         delete editor;
         editor = nullptr;
-        obs_log(LOG_WARNING, "[LocalCorrection] Could not register editor dock.");
+        blog(LOG_WARNING, "[LocalCorrection] Could not register editor dock.");
     }
     obs_frontend_add_tools_menu_item("Локальная коррекция", openEditor, nullptr);
     activateCurrentScene();
-    obs_log(LOG_INFO, "[LocalCorrection] Independent local correction filter loaded.");
+    blog(LOG_INFO, "[LocalCorrection] Independent local correction filter loaded.");
     return true;
 }
 
