@@ -1,5 +1,6 @@
 #include "region-model.hpp"
 #include <QJsonDocument>
+#include <QBuffer>
 #include <QJsonValue>
 #include <QUuid>
 #include <algorithm>
@@ -58,6 +59,12 @@ QJsonObject regionToJson(const Region &r) {
         contours.append(co);
     }
     o["contours"] = contours;
+    if (!r.rasterMask.isNull()) {
+        QByteArray png;
+        QBuffer buffer(&png);
+        if (buffer.open(QIODevice::WriteOnly) && r.rasterMask.save(&buffer, "PNG"))
+            o["rasterMask"] = QString::fromLatin1(png.toBase64());
+    }
     return o;
 }
 
@@ -81,6 +88,11 @@ Region regionFromJson(const QJsonObject &o) {
     r.correction.blue = c.value("blue").toDouble(1.0);
     r.correction.opacity = c.value("opacity").toDouble(1.0);
     r.correction.sharpness = c.value("sharpness").toDouble(0.0);
+    const QByteArray maskPng = QByteArray::fromBase64(o.value("rasterMask").toString().toLatin1());
+    if (!maskPng.isEmpty()) {
+        const QImage mask = QImage::fromData(maskPng, "PNG");
+        if (!mask.isNull()) r.rasterMask = mask.convertToFormat(QImage::Format_Grayscale8);
+    }
     for (const auto &cv : o.value("contours").toArray()) {
         const auto co = cv.toObject();
         Contour contour;
