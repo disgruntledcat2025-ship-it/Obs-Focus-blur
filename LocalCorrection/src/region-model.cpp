@@ -9,6 +9,7 @@ namespace lc {
 namespace {
 std::mutex registryMutex;
 std::vector<std::weak_ptr<FilterState>> registry;
+QString frontendSceneName;
 
 QJsonObject pointToJson(const QPointF &p) {
     return QJsonObject{{"x", p.x()}, {"y", p.y()}};
@@ -130,10 +131,61 @@ QVector<Region> deserializeRegions(const QString &json) {
 }
 
 void registerFilterState(const FilterStatePtr &state) {
-    std::lock_guard<std::mutex> lock(registryMutex);
-    registry.erase(std::remove_if(registry.begin(), registry.end(),
-        [](const auto &p) { return p.expired(); }), registry.end());
-    registry.emplace_back(state);
+    QString scene;
+    {
+        std::lock_guard<std::mutex> lock(registryMutex);
+        registry.erase(std::remove_if(registry.begin(), registry.end(),
+            [](const auto &p) { return p.expired(); }), registry.end());
+        registry.emplace_back(state);
+        scene = frontendSceneName;
+    }
+    if (!scene.isEmpty()) {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->activeSceneName = scene;
+        const auto it = state->sceneProfiles.constFind(scene);
+        if (it != state->sceneProfiles.cend())
+            state->regions = it.value();
+        else
+            state->sceneProfiles.insert(scene, state->regions);
+        ++state->revision;
+    }
+}
+
+void setActiveScene(const QString &sceneName) {
+    if (sceneName.isEmpty()) return;
+    QVector<FilterStatePtr> states;
+    {
+        std::lock_guard<std::mutex> lock(registryMutex);
+        if (frontendSceneName == sceneName) return;
+        frontendSceneName = sceneName;
+        auto it = registry.begin();
+        while (it != registry.end()) {
+            if (auto state = it->lock()) {
+                states.append(state);
+                ++it;
+            } else {
+                it = registry.erase(it);
+            }
+        }
+    }
+    for (const auto &state : states) {
+        bool changed = false;
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            if (state->activeSceneName == sceneName) continue;
+            if (!state->activeSceneName.isEmpty())
+                state->sceneProfiles.insert(state->activeSceneName, state->regions);
+            const auto it = state->sceneProfiles.constFind(sceneName);
+            if (it != state->sceneProfiles.cend())
+                state->regions = it.value();
+            else
+                state->sceneProfiles.insert(sceneName, state->regions);
+            state->activeSceneName = sceneName;
+            ++state->revision;
+            changed = true;
+        }
+        if (changed) saveStateToObs(state);
+    }
 }
 
 void unregisterFilterState(const FilterStatePtr &state) {
@@ -162,9 +214,21 @@ QVector<FilterStatePtr> registeredFilterStates() {
 
 void loadStateFromSettings(const FilterStatePtr &state, obs_data_t *settings) {
     const char *raw = obs_data_get_string(settings, "regions_json");
+    const char *profilesRaw = obs_data_get_string(settings, "scene_profiles_json");
     QVector<Region> parsed = deserializeRegions(QString::fromUtf8(raw ? raw : ""));
+    QHash<QString, QVector<Region>> profiles;
+    const QJsonDocument profilesDoc = QJsonDocument::fromJson(
+        QByteArray(profilesRaw ? profilesRaw : "{}"));
+    if (profilesDoc.isObject()) {
+        const QJsonObject object = profilesDoc.object();
+        for (auto it = object.begin(); it != object.end(); ++it) {
+            const QByteArray encoded = QJsonDocument(it.value().toArray()).toJson(QJsonDocument::Compact);
+            profiles.insert(it.key(), deserializeRegions(QString::fromUtf8(encoded)));
+        }
+    }
     std::lock_guard<std::mutex> lock(state->mutex);
     state->regions = parsed;
+    state->sceneProfiles = profiles;
     ++state->revision;
 }
 
@@ -172,17 +236,27 @@ void saveStateToObs(const FilterStatePtr &state) {
     if (!state)
         return;
     QString json;
+    QString profilesJson;
     obs_source_t *source = nullptr;
     {
         std::lock_guard<std::mutex> lock(state->mutex);
         source = state->filterSource ? obs_source_get_ref(state->filterSource) : nullptr;
+        if (!state->activeSceneName.isEmpty())
+            state->sceneProfiles.insert(state->activeSceneName, state->regions);
         json = serializeRegions(state->regions);
+        QJsonObject profiles;
+        for (auto it = state->sceneProfiles.cbegin(); it != state->sceneProfiles.cend(); ++it) {
+            const QJsonDocument regionDoc = QJsonDocument::fromJson(serializeRegions(it.value()).toUtf8());
+            profiles.insert(it.key(), regionDoc.array());
+        }
+        profilesJson = QString::fromUtf8(QJsonDocument(profiles).toJson(QJsonDocument::Compact));
     }
     if (!source)
         return;
     obs_data_t *settings = obs_source_get_settings(source);
     if (settings) {
         obs_data_set_string(settings, "regions_json", json.toUtf8().constData());
+        obs_data_set_string(settings, "scene_profiles_json", profilesJson.toUtf8().constData());
         obs_source_update(source, settings);
         obs_data_release(settings);
     }
