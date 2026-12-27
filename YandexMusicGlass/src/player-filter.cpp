@@ -83,7 +83,11 @@ struct FilterData {
     uint64_t overlayRevision = 1;
     bool targetVisible = false;
 
-    int sourceMode = 0;
+    std::string selectedSessionId;
+    std::vector<std::pair<std::string, std::string>> discoveredSessions;
+    uint64_t sessionListRevision = 0;
+    bool refreshSessionsRequested = false;
+
     int xPercent = 5;
     int yPercent = 5;
     int widthPercent = 47;
@@ -164,6 +168,27 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
     QPainter p(&image);
     p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing |
                      QPainter::SmoothPixmapTransform, true);
+
+    // Standalone Liquid Glass plate: the widget remains usable even when no
+    // separate background scene is selected for backdrop blur.
+    const QRectF plateRect(24, 24, 1152, 772);
+    QPainterPath platePath;
+    platePath.addRoundedRect(plateRect, 72, 72);
+    QLinearGradient plateGradient(plateRect.topLeft(), plateRect.bottomRight());
+    plateGradient.setColorAt(0.0, QColor(225, 239, 255, 62));
+    plateGradient.setColorAt(0.48, QColor(26, 52, 88, 128));
+    plateGradient.setColorAt(1.0, QColor(10, 22, 42, 164));
+    p.fillPath(platePath, plateGradient);
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(QColor(255, 255, 255, 112), 2.0));
+    p.drawPath(platePath);
+    QLinearGradient topReflection(plateRect.topLeft(), plateRect.topRight());
+    topReflection.setColorAt(0.0, QColor(255, 255, 255, 0));
+    topReflection.setColorAt(0.22, QColor(255, 255, 255, 76));
+    topReflection.setColorAt(0.78, QColor(255, 255, 255, 76));
+    topReflection.setColorAt(1.0, QColor(255, 255, 255, 0));
+    p.setPen(QPen(QBrush(topReflection), 3.0));
+    p.drawLine(QPointF(110, 42), QPointF(1090, 42));
 
     const QRectF coverRect(82, 104, 248, 248);
     const QImage cover = cropSquare(state.cover, 248);
@@ -302,38 +327,38 @@ bool isBrowserApp(const std::string &id)
            lower.find("yandex") != std::string::npos;
 }
 
+std::string sessionDisplayName(const std::string &id)
+{
+    const std::string lower = lowerAscii(id);
+    if (lower.find("yandex") != std::string::npos)
+        return "Яндекс Музыка (" + id + ")";
+    if (lower.find("chrome") != std::string::npos)
+        return "Google Chrome (" + id + ")";
+    if (lower.find("msedge") != std::string::npos)
+        return "Microsoft Edge (" + id + ")";
+    if (lower.find("firefox") != std::string::npos)
+        return "Mozilla Firefox (" + id + ")";
+    if (lower.find("opera") != std::string::npos)
+        return "Opera (" + id + ")";
+    return id;
+}
+
 GlobalSystemMediaTransportControlsSession chooseSession(
     const GlobalSystemMediaTransportControlsSessionManager &manager,
-    int mode)
+    const std::string &selectedSessionId)
 {
+    const auto sessions = manager.GetSessions();
+
+    if (!selectedSessionId.empty()) {
+        for (const auto &session : sessions) {
+            if (winrt::to_string(session.SourceAppUserModelId()) == selectedSessionId)
+                return session;
+        }
+        // A selected source must never silently fall back to another player's audio.
+        return nullptr;
+    }
+
     auto current = manager.GetCurrentSession();
-
-    if (mode == 0)
-        return current;
-
-    auto sessions = manager.GetSessions();
-    if (mode == 1) {
-        for (const auto &session : sessions) {
-            const std::string id = lowerAscii(winrt::to_string(session.SourceAppUserModelId()));
-            if (id.find("yandex") != std::string::npos)
-                return session;
-        }
-        return nullptr;
-    }
-
-    if (mode == 2) {
-        if (current) {
-            const auto id = winrt::to_string(current.SourceAppUserModelId());
-            if (isBrowserApp(id))
-                return current;
-        }
-        for (const auto &session : sessions) {
-            if (isBrowserApp(winrt::to_string(session.SourceAppUserModelId())))
-                return session;
-        }
-        return nullptr;
-    }
-
     if (current)
         return current;
 
@@ -435,13 +460,31 @@ void mediaWorker(FilterData *data)
                 managerLogged = false;
             }
 
-            int mode = 0;
-            {
-                std::lock_guard<std::mutex> lock(data->mutex);
-                mode = data->sourceMode;
+            const auto available = manager.GetSessions();
+            std::vector<std::pair<std::string, std::string>> foundSessions;
+            for (const auto &candidate : available) {
+                const std::string id = winrt::to_string(candidate.SourceAppUserModelId());
+                if (id.empty())
+                    continue;
+                const auto duplicate = std::find_if(foundSessions.begin(), foundSessions.end(),
+                    [&id](const auto &entry) { return entry.first == id; });
+                if (duplicate == foundSessions.end())
+                    foundSessions.emplace_back(id, sessionDisplayName(id));
             }
 
-            auto session = chooseSession(manager, mode);
+            std::string selectedSessionId;
+            {
+                std::lock_guard<std::mutex> lock(data->mutex);
+                const bool forcedRefresh = data->refreshSessionsRequested;
+                data->refreshSessionsRequested = false;
+                if (foundSessions != data->discoveredSessions || forcedRefresh) {
+                    data->discoveredSessions = foundSessions;
+                    ++data->sessionListRevision;
+                }
+                selectedSessionId = data->selectedSessionId;
+            }
+
+            auto session = chooseSession(manager, selectedSessionId);
             PlayerState next = previousState;
             next.playing = false;
 
@@ -527,7 +570,8 @@ void mediaWorker(FilterData *data)
 
         std::unique_lock<std::mutex> lock(data->mutex);
         data->wake.wait_for(lock, 500ms, [data] {
-            return data->stopping.load() || !data->commands.empty();
+            return data->stopping.load() || !data->commands.empty() ||
+                   data->refreshSessionsRequested;
         });
     }
 
@@ -582,7 +626,8 @@ void *filterCreate(obs_data_t *settings, obs_source_t *source)
 {
     auto *data = new FilterData();
     data->source = source;
-    data->sourceMode = static_cast<int>(obs_data_get_int(settings, "source_mode"));
+    const char *selectedSession = obs_data_get_string(settings, "session_source");
+    data->selectedSessionId = selectedSession ? selectedSession : "";
     data->xPercent = static_cast<int>(obs_data_get_int(settings, "x_percent"));
     data->yPercent = static_cast<int>(obs_data_get_int(settings, "y_percent"));
     data->widthPercent = static_cast<int>(obs_data_get_int(settings, "width_percent"));
@@ -652,7 +697,8 @@ void filterUpdate(void *opaque, obs_data_t *settings)
         data->backgroundScene = newBackground;
         data->recursionWarned = false;
 
-        data->sourceMode = static_cast<int>(obs_data_get_int(settings, "source_mode"));
+        const char *selectedSession = obs_data_get_string(settings, "session_source");
+        data->selectedSessionId = selectedSession ? selectedSession : "";
         data->xPercent = static_cast<int>(obs_data_get_int(settings, "x_percent"));
         data->yPercent = static_cast<int>(obs_data_get_int(settings, "y_percent"));
         data->widthPercent = static_cast<int>(obs_data_get_int(settings, "width_percent"));
@@ -668,7 +714,7 @@ void filterUpdate(void *opaque, obs_data_t *settings)
 void filterDefaults(obs_data_t *settings)
 {
     obs_data_set_default_string(settings, "background_scene", "");
-    obs_data_set_default_int(settings, "source_mode", 0);
+    obs_data_set_default_string(settings, "session_source", "");
     obs_data_set_default_int(settings, "x_percent", 5);
     obs_data_set_default_int(settings, "y_percent", 5);
     obs_data_set_default_int(settings, "width_percent", 47);
@@ -688,23 +734,69 @@ bool addSceneToList(void *param, obs_source_t *source)
     return true;
 }
 
-obs_properties_t *filterProperties(void *)
+bool refreshSessionList(obs_properties_t *properties, obs_property_t *, void *param)
 {
+    auto *data = static_cast<FilterData *>(param);
+    if (!data)
+        return true;
+
+    uint64_t previousRevision = 0;
+    {
+        std::lock_guard<std::mutex> lock(data->mutex);
+        previousRevision = data->sessionListRevision;
+        data->refreshSessionsRequested = true;
+    }
+    data->wake.notify_one();
+
+    const auto deadline = std::chrono::steady_clock::now() + 1800ms;
+    std::vector<std::pair<std::string, std::string>> sessions;
+    while (std::chrono::steady_clock::now() < deadline) {
+        {
+            std::lock_guard<std::mutex> lock(data->mutex);
+            if (data->sessionListRevision != previousRevision) {
+                sessions = data->discoveredSessions;
+                break;
+            }
+        }
+        std::this_thread::sleep_for(25ms);
+    }
+
+    obs_property_t *sourceList = obs_properties_get(properties, "session_source");
+    if (sourceList) {
+        obs_property_list_clear(sourceList);
+        obs_property_list_add_string(sourceList, "Автоматически — активная медиасессия Windows", "");
+        for (const auto &entry : sessions)
+            obs_property_list_add_string(sourceList, entry.second.c_str(), entry.first.c_str());
+    }
+    return true;
+}
+
+obs_properties_t *filterProperties(void *opaque)
+{
+    auto *data = static_cast<FilterData *>(opaque);
     obs_properties_t *properties = obs_properties_create();
 
     obs_property_t *background = obs_properties_add_list(
-        properties, "background_scene", "Фоновая сцена (та же сцена должна быть под плеером)",
+        properties, "background_scene", "Сцена для размытия под плеером (необязательно)",
         OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-    obs_property_list_add_string(background, "— выбери фоновую сцену —", "");
+    obs_property_list_add_string(background, "Без размытия — только стеклянная карточка", "");
     obs_enum_sources(addSceneToList, background);
 
-    obs_property_t *sourceMode = obs_properties_add_list(
-        properties, "source_mode", "Источник медиасессии",
-        OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-    obs_property_list_add_int(sourceMode, "Автоматически — активная сессия Windows", 0);
-    obs_property_list_add_int(sourceMode, "Только приложение Яндекс Музыки", 1);
-    obs_property_list_add_int(sourceMode, "Браузерная медиасессия", 2);
-    obs_property_list_add_int(sourceMode, "Любая активная медиасессия", 3);
+    obs_property_t *sourceList = obs_properties_add_list(
+        properties, "session_source", "Источник музыки Windows",
+        OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+    obs_property_list_add_string(sourceList, "Автоматически — активная медиасессия Windows", "");
+    if (data) {
+        std::lock_guard<std::mutex> lock(data->mutex);
+        for (const auto &entry : data->discoveredSessions)
+            obs_property_list_add_string(sourceList, entry.second.c_str(), entry.first.c_str());
+    }
+    obs_properties_add_button2(properties, "refresh_sessions", "Обновить список медиаплееров",
+                                refreshSessionList, data);
+
+    obs_properties_add_text(properties, "session_help",
+        "Список содержит медиасессии Windows, а не все окна. Выбери Яндекс Музыку или браузер, который передаёт её медиаданные.",
+        OBS_TEXT_INFO);
 
     obs_properties_add_int_slider(properties, "x_percent", "Положение слева (%)", 0, 100, 1);
     obs_properties_add_int_slider(properties, "y_percent", "Положение сверху (%)", 0, 100, 1);
@@ -798,7 +890,6 @@ void filterRender(void *opaque, gs_effect_t *)
     uint64_t revision = 0;
     uint32_t frameWidth = 1920, frameHeight = 1080;
     int xPercent = 5, yPercent = 5, widthPercent = 47, blurStrength = 82;
-    bool recursionWarning = false;
 
     {
         std::lock_guard<std::mutex> lock(data->mutex);
@@ -810,30 +901,59 @@ void filterRender(void *opaque, gs_effect_t *)
         yPercent = data->yPercent;
         widthPercent = data->widthPercent;
         blurStrength = data->blurStrength;
+        frameWidth = data->frameWidth;
+        frameHeight = data->frameHeight;
     }
 
-    if (!background)
-        return;
+    const bool hasBackground = background != nullptr;
+    if (hasBackground) {
+        frameWidth = obs_source_get_width(background);
+        frameHeight = obs_source_get_height(background);
+        if (frameWidth == 0 || frameHeight == 0) {
+            obs_source_release(background);
+            return;
+        }
 
-    frameWidth = obs_source_get_width(background);
-    frameHeight = obs_source_get_height(background);
-    if (frameWidth == 0 || frameHeight == 0) {
-        obs_source_release(background);
-        return;
+        std::unordered_set<obs_source_t *> visited;
+        const bool recursive = sceneContainsSource(background, data->source, 0, visited);
+        if (recursive) {
+            bool warn = false;
+            {
+                std::lock_guard<std::mutex> lock(data->mutex);
+                warn = !data->recursionWarned;
+                data->recursionWarned = true;
+            }
+            if (warn) {
+                blog(LOG_WARNING, "[YandexMusicGlass] The optional blur scene contains the player. Clear the blur scene setting or choose a separate scene.");
+            }
+            obs_source_release(background);
+            return;
+        }
+
+        if (!data->backgroundRender)
+            data->backgroundRender = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+        if (!data->backgroundRender) {
+            obs_source_release(background);
+            return;
+        }
+
+        gs_texrender_reset(data->backgroundRender);
+        if (!gs_texrender_begin(data->backgroundRender, frameWidth, frameHeight)) {
+            obs_source_release(background);
+            return;
+        }
+
+        gs_projection_push();
+        gs_ortho(0.0f, static_cast<float>(frameWidth),
+                 0.0f, static_cast<float>(frameHeight), -100.0f, 100.0f);
+        obs_source_video_render(background);
+        gs_projection_pop();
+        gs_texrender_end(data->backgroundRender);
     }
 
-    std::unordered_set<obs_source_t *> visited;
-    const bool recursive = sceneContainsSource(background, data->source, 0, visited);
-    if (recursive) {
-        {
-            std::lock_guard<std::mutex> lock(data->mutex);
-            recursionWarning = !data->recursionWarned;
-            data->recursionWarned = true;
-        }
-        if (recursionWarning) {
-            blog(LOG_WARNING, "[YandexMusicGlass] The selected background scene contains the player source. Select a separate background scene to avoid recursive rendering.");
-        }
-        obs_source_release(background);
+    if (frameWidth == 0 || frameHeight == 0 || overlay.isNull()) {
+        if (background)
+            obs_source_release(background);
         return;
     }
 
@@ -843,38 +963,13 @@ void filterRender(void *opaque, gs_effect_t *)
         data->frameHeight = frameHeight;
     }
 
-    if (!data->backgroundRender)
-        data->backgroundRender = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-    if (!data->backgroundRender) {
-        obs_source_release(background);
-        return;
-    }
-
-    gs_texrender_reset(data->backgroundRender);
-    if (!gs_texrender_begin(data->backgroundRender, frameWidth, frameHeight)) {
-        obs_source_release(background);
-        return;
-    }
-
-    gs_projection_push();
-    gs_ortho(0.0f, static_cast<float>(frameWidth),
-             0.0f, static_cast<float>(frameHeight), -100.0f, 100.0f);
-    obs_source_video_render(background);
-    gs_projection_pop();
-    gs_texrender_end(data->backgroundRender);
-    gs_texture_t *backgroundTexture = gs_texrender_get_texture(data->backgroundRender);
-
-    if (!backgroundTexture || overlay.isNull()) {
-        obs_source_release(background);
-        return;
-    }
-
     if (!data->widgetTexture) {
         data->widgetTexture = gs_texture_create(kImageWidth, kImageHeight, GS_RGBA, 1, nullptr, GS_DYNAMIC);
         data->uploadedRevision = 0;
     }
     if (!data->widgetTexture) {
-        obs_source_release(background);
+        if (background)
+            obs_source_release(background);
         return;
     }
 
@@ -903,7 +998,16 @@ void filterRender(void *opaque, gs_effect_t *)
     vec2_set(&inverseSize, 1.0f / static_cast<float>(frameWidth),
              1.0f / static_cast<float>(frameHeight));
 
-    gs_effect_set_texture(gs_effect_get_param_by_name(g_effect, "image"), backgroundTexture);
+    gs_texture_t *backgroundTexture = hasBackground
+        ? gs_texrender_get_texture(data->backgroundRender)
+        : nullptr;
+    if (hasBackground && !backgroundTexture) {
+        obs_source_release(background);
+        return;
+    }
+
+    gs_effect_set_texture(gs_effect_get_param_by_name(g_effect, "image"),
+                          hasBackground ? backgroundTexture : data->widgetTexture);
     gs_effect_set_texture(gs_effect_get_param_by_name(g_effect, "widget"), data->widgetTexture);
     gs_effect_set_vec4(gs_effect_get_param_by_name(g_effect, "playerRect"), &rect);
     gs_effect_set_vec2(gs_effect_get_param_by_name(g_effect, "inverseFrameSize"), &inverseSize);
@@ -911,10 +1015,13 @@ void filterRender(void *opaque, gs_effect_t *)
                         20.0f * static_cast<float>(blurStrength) / 100.0f);
     gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "opacity"), data->opacity);
 
-    while (gs_effect_loop(g_effect, "Draw"))
-        gs_draw_sprite(backgroundTexture, 0, frameWidth, frameHeight);
+    const char *technique = hasBackground ? "Draw" : "DrawStandalone";
+    gs_texture_t *drawTexture = hasBackground ? backgroundTexture : data->widgetTexture;
+    while (gs_effect_loop(g_effect, technique))
+        gs_draw_sprite(drawTexture, 0, frameWidth, frameHeight);
 
-    obs_source_release(background);
+    if (background)
+        obs_source_release(background);
 }
 
 void filterMouseClick(void *opaque, const obs_mouse_event *event,
