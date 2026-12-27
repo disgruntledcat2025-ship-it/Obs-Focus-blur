@@ -18,10 +18,7 @@ QPointF pointFromJson(const QJsonValue &v) {
 }
 }
 
-FilterState::~FilterState() {
-    if (filterSource)
-        obs_source_release(filterSource);
-}
+FilterState::~FilterState() = default;
 
 QJsonObject regionToJson(const Region &r) {
     QJsonObject o;
@@ -160,19 +157,24 @@ void loadStateFromSettings(const FilterStatePtr &state, obs_data_t *settings) {
 }
 
 void saveStateToObs(const FilterStatePtr &state) {
-    if (!state || !state->filterSource)
+    if (!state)
         return;
     QString json;
+    obs_source_t *source = nullptr;
     {
         std::lock_guard<std::mutex> lock(state->mutex);
+        source = state->filterSource ? obs_source_get_ref(state->filterSource) : nullptr;
         json = serializeRegions(state->regions);
     }
-    obs_data_t *settings = obs_source_get_settings(state->filterSource);
-    if (!settings)
+    if (!source)
         return;
-    obs_data_set_string(settings, "regions_json", json.toUtf8().constData());
-    obs_source_update(state->filterSource, settings);
-    obs_data_release(settings);
+    obs_data_t *settings = obs_source_get_settings(source);
+    if (settings) {
+        obs_data_set_string(settings, "regions_json", json.toUtf8().constData());
+        obs_source_update(source, settings);
+        obs_data_release(settings);
+    }
+    obs_source_release(source);
 }
 
 QPainterPath buildContourPath(const Contour &contour, const QSizeF &size) {

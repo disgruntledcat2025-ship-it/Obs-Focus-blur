@@ -9,6 +9,10 @@ on:
       - '.github/workflows/build-local-correction.yml'
   workflow_dispatch:
 
+concurrency:
+  group: local-correction-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

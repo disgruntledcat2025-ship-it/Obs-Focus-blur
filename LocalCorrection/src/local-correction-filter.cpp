@@ -59,7 +59,7 @@ void blurMask(QImage &image, int radius) {
     for (int y = 0; y < h; ++y) {
         const auto *line = image.constScanLine(y);
         for (int x = 0; x < w; ++x)
-            source[size_t(y) * w + x] = line[x * 4];
+            source[size_t(y) * w + x] = line[x * 4 + 3];
     }
     const int window = radius * 2 + 1;
     for (int y = 0; y < h; ++y) {
@@ -154,7 +154,7 @@ void convertPreview(const obs_source_frame *frame, QImage &out) {
         return;
     const uint32_t w = frame->width;
     const uint32_t h = frame->height;
-    const int scale = std::max(1, int(std::ceil(std::max(w / 960.0, h / 540.0))));
+    const int scale = std::max(1, int(std::ceil(std::max(w / 640.0, h / 360.0))));
     const int dw = int(w / scale);
     const int dh = int(h / scale);
     QImage image(dw, dh, QImage::Format_ARGB32);
@@ -174,6 +174,31 @@ void convertPreview(const obs_source_frame *frame, QImage &out) {
             case VIDEO_FORMAT_RGBA: {
                 const auto *p = frame->data[0] + size_t(sy) * frame->linesize[0] + sx * 4;
                 r = p[0]; g = p[1]; b = p[2];
+                break;
+            }
+            case VIDEO_FORMAT_BGR3: {
+                const auto *p = frame->data[0] + size_t(sy) * frame->linesize[0] + sx * 3;
+                b = p[0]; g = p[1]; r = p[2];
+                break;
+            }
+            case VIDEO_FORMAT_YUY2:
+            case VIDEO_FORMAT_YVYU:
+            case VIDEO_FORMAT_UYVY: {
+                const auto *p = frame->data[0] + size_t(sy) * frame->linesize[0] + (sx / 2) * 4;
+                int Y = 0, U = 128, V = 128;
+                if (frame->format == VIDEO_FORMAT_YUY2) {
+                    Y = p[(sx & 1) ? 2 : 0]; U = p[1]; V = p[3];
+                } else if (frame->format == VIDEO_FORMAT_YVYU) {
+                    Y = p[(sx & 1) ? 2 : 0]; V = p[1]; U = p[3];
+                } else {
+                    U = p[0]; Y = p[(sx & 1) ? 3 : 1]; V = p[2];
+                }
+                const int C = frame->full_range ? Y : std::max(0, Y - 16);
+                const int D = U - 128;
+                const int E = V - 128;
+                r = (298 * C + 409 * E + 128) >> 8;
+                g = (298 * C - 100 * D - 208 * E + 128) >> 8;
+                b = (298 * C + 516 * D + 128) >> 8;
                 break;
             }
             case VIDEO_FORMAT_NV12:
@@ -230,7 +255,7 @@ void *filterCreate(obs_data_t *settings, obs_source_t *context) {
     filter->state = std::make_shared<FilterState>();
     filter->state->id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     filter->state->displayName = QString::fromUtf8(obs_source_get_name(context));
-    filter->state->filterSource = obs_source_get_ref(context);
+    filter->state->filterSource = context;
     loadStateFromSettings(filter->state, settings);
 
     char *effectPath = obs_module_file("effects/local_correction.effect");
@@ -257,6 +282,10 @@ void filterDestroy(void *data) {
     if (!filter)
         return;
     unregisterFilterState(filter->state);
+    {
+        std::lock_guard<std::mutex> lock(filter->state->mutex);
+        filter->state->filterSource = nullptr;
+    }
     obs_enter_graphics();
     destroyMaskTextures(filter);
     if (filter->effect)

@@ -49,23 +49,31 @@ float3 adjustColor(float3 color, float4 a, float4 b, float4 c) {
     color *= c.xyz;
     return saturate(color);
 }
-float3 applyMask(float3 base, float mask, float4 a, float4 b, float4 c) {
+float3 applyMask(float3 base, float mask, float4 a, float4 b, float4 c, float2 uv) {
     float strength = saturate(mask * a.w);
     if (strength <= 0.0001)
         return base;
-    return lerp(base, adjustColor(base, a, b, c), strength);
+    float2 texel = float2(ddx(uv.x), ddy(uv.y));
+    float3 neighbours =
+        image.Sample(imageSampler, uv + float2(texel.x, 0.0)).rgb +
+        image.Sample(imageSampler, uv - float2(texel.x, 0.0)).rgb +
+        image.Sample(imageSampler, uv + float2(0.0, texel.y)).rgb +
+        image.Sample(imageSampler, uv - float2(0.0, texel.y)).rgb;
+    float3 sharpened = base + (base - neighbours * 0.25) * (c.w * 2.0);
+    float3 adjusted = adjustColor(sharpened, a, b, c);
+    return lerp(base, adjusted, strength);
 }
 float4 PSDraw(VertData v_in) : TARGET {
     float4 src = image.Sample(imageSampler, v_in.uv);
     float3 col = src.rgb;
-    col = applyMask(col, mask0.Sample(maskSampler, v_in.uv).r, adj0a, adj0b, adj0c);
-    col = applyMask(col, mask1.Sample(maskSampler, v_in.uv).r, adj1a, adj1b, adj1c);
-    col = applyMask(col, mask2.Sample(maskSampler, v_in.uv).r, adj2a, adj2b, adj2c);
-    col = applyMask(col, mask3.Sample(maskSampler, v_in.uv).r, adj3a, adj3b, adj3c);
-    col = applyMask(col, mask4.Sample(maskSampler, v_in.uv).r, adj4a, adj4b, adj4c);
-    col = applyMask(col, mask5.Sample(maskSampler, v_in.uv).r, adj5a, adj5b, adj5c);
-    col = applyMask(col, mask6.Sample(maskSampler, v_in.uv).r, adj6a, adj6b, adj6c);
-    col = applyMask(col, mask7.Sample(maskSampler, v_in.uv).r, adj7a, adj7b, adj7c);
+    col = applyMask(col, mask0.Sample(maskSampler, v_in.uv).a, adj0a, adj0b, adj0c, v_in.uv);
+    col = applyMask(col, mask1.Sample(maskSampler, v_in.uv).a, adj1a, adj1b, adj1c, v_in.uv);
+    col = applyMask(col, mask2.Sample(maskSampler, v_in.uv).a, adj2a, adj2b, adj2c, v_in.uv);
+    col = applyMask(col, mask3.Sample(maskSampler, v_in.uv).a, adj3a, adj3b, adj3c, v_in.uv);
+    col = applyMask(col, mask4.Sample(maskSampler, v_in.uv).a, adj4a, adj4b, adj4c, v_in.uv);
+    col = applyMask(col, mask5.Sample(maskSampler, v_in.uv).a, adj5a, adj5b, adj5c, v_in.uv);
+    col = applyMask(col, mask6.Sample(maskSampler, v_in.uv).a, adj6a, adj6b, adj6c, v_in.uv);
+    col = applyMask(col, mask7.Sample(maskSampler, v_in.uv).a, adj7a, adj7b, adj7c, v_in.uv);
     return float4(col, src.a);
 }
 technique Draw {
