@@ -244,6 +244,7 @@ const char *filterName(void *) {
 
 void filterDefaults(obs_data_t *settings) {
     obs_data_set_default_string(settings, "regions_json", "[]");
+    obs_data_set_default_string(settings, "scene_profiles_json", "{}");
 }
 
 obs_properties_t *filterProperties(void *) {
