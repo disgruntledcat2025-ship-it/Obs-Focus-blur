@@ -21,6 +21,7 @@
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace lc {
 namespace {
@@ -79,6 +80,73 @@ QPainterPath regionPath(const Region &r, const QRectF &bounds) {
         combined = full.subtracted(combined);
     }
     return combined;
+}
+
+QImage makeSmartMask(const QImage &source, const QPointF &normalized) {
+    if (source.isNull()) return {};
+    const QImage rgb = source.scaled(MaskWidth, MaskHeight, Qt::IgnoreAspectRatio,
+                                     Qt::FastTransformation).convertToFormat(QImage::Format_RGB32);
+    const int w = rgb.width(), h = rgb.height();
+    const int seedX = std::clamp(int(normalized.x() * w), 0, w - 1);
+    const int seedY = std::clamp(int(normalized.y() * h), 0, h - 1);
+
+    double sr = 0.0, sg = 0.0, sb = 0.0;
+    int samples = 0;
+    for (int oy = -2; oy <= 2; ++oy) {
+        for (int ox = -2; ox <= 2; ++ox) {
+            const int x = std::clamp(seedX + ox, 0, w - 1);
+            const int y = std::clamp(seedY + oy, 0, h - 1);
+            const QRgb px = reinterpret_cast<const QRgb *>(rgb.constScanLine(y))[x];
+            sr += qRed(px); sg += qGreen(px); sb += qBlue(px); ++samples;
+        }
+    }
+    const double seedR = sr / samples, seedG = sg / samples, seedB = sb / samples;
+    const auto colorAt = [&](int x, int y) {
+        return reinterpret_cast<const QRgb *>(rgb.constScanLine(y))[x];
+    };
+    const auto distance = [](QRgb a, double r, double g, double b) {
+        const double dr = qRed(a) - r, dg = qGreen(a) - g, db = qBlue(a) - b;
+        return std::sqrt(dr * dr + dg * dg + db * db);
+    };
+
+    const int count = w * h;
+    std::vector<uint8_t> visited(size_t(count), 0);
+    QVector<int> queue;
+    queue.reserve(count / 5);
+    QImage mask(w, h, QImage::Format_Grayscale8);
+    mask.fill(0);
+    const int seed = seedY * w + seedX;
+    queue.append(seed);
+    visited[size_t(seed)] = 1;
+    mask.scanLine(seedY)[seedX] = 255;
+    int accepted = 0;
+    const int dx[4] = {1, -1, 0, 0};
+    const int dy[4] = {0, 0, 1, -1};
+    int head = 0;
+    while (head < queue.size() && accepted < count * 7 / 10) {
+        const int index = queue[head++];
+        const int x = index % w, y = index / w;
+        const QRgb current = colorAt(x, y);
+        for (int k = 0; k < 4; ++k) {
+            const int nx = x + dx[k], ny = y + dy[k];
+            if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+            const int ni = ny * w + nx;
+            if (visited[size_t(ni)]) continue;
+            visited[size_t(ni)] = 1;
+            const QRgb candidate = colorAt(nx, ny);
+            const double seedDistance = distance(candidate, seedR, seedG, seedB);
+            const double edgeDistance = distance(candidate, qRed(current), qGreen(current), qBlue(current));
+            // Seed-colour similarity limits drift; a local edge barrier helps preserve object borders.
+            if (seedDistance <= 66.0 && edgeDistance <= 76.0) {
+                mask.scanLine(ny)[nx] = 255;
+                queue.append(ni);
+                ++accepted;
+            }
+        }
+    }
+    if (accepted < 24 || accepted > count * 65 / 100)
+        return {};
+    return mask;
 }
 }
 
@@ -140,6 +208,26 @@ void RegionCanvas::paintEvent(QPaintEvent *) {
         painter.setPen(QColor(192, 203, 218));
         painter.drawText(bounds, Qt::AlignCenter, "Ожидание кадра от фильтра камеры");
     }
+    for (int i = 0; i < regions.size(); ++i) {
+        const auto &region = regions[i];
+        if (region.rasterMask.isNull()) continue;
+        const QImage gray = region.rasterMask.scaled(512, 288, Qt::IgnoreAspectRatio,
+                                                      Qt::FastTransformation).convertToFormat(QImage::Format_Grayscale8);
+        QImage tint(gray.size(), QImage::Format_RGBA8888);
+        const QColor color = regionColor(i);
+        for (int y = 0; y < gray.height(); ++y) {
+            const auto *src = gray.constScanLine(y);
+            auto *dst = tint.scanLine(y);
+            for (int x = 0; x < gray.width(); ++x) {
+                dst[x * 4 + 0] = uchar(color.red());
+                dst[x * 4 + 1] = uchar(color.green());
+                dst[x * 4 + 2] = uchar(color.blue());
+                dst[x * 4 + 3] = uchar(src[x] * 0.24);
+            }
+        }
+        painter.drawImage(bounds, tint);
+    }
+
     painter.setPen(QPen(QColor(255, 255, 255, 45), 1, Qt::DashLine));
     for (int x = 1; x < 4; ++x)
         painter.drawLine(QPointF(bounds.left() + bounds.width() * x / 4.0, bounds.top()),
@@ -161,6 +249,13 @@ void RegionCanvas::paintEvent(QPaintEvent *) {
                     painter.setPen(QPen(QColor(8, 12, 18), 1));
                     painter.setBrush(QColor(244, 248, 255));
                     painter.drawEllipse(p, 4.2, 4.2);
+                    if (!anchor.inHandle.isNull()) {
+                        const QPointF h = fromNormalized(anchor.inHandle);
+                        painter.setPen(QPen(color, 1, Qt::DashLine));
+                        painter.drawLine(p, h);
+                        painter.setBrush(QColor(color.red(), color.green(), color.blue(), 170));
+                        painter.drawEllipse(h, 3, 3);
+                    }
                     if (!anchor.outHandle.isNull()) {
                         const QPointF h = fromNormalized(anchor.outHandle);
                         painter.setPen(QPen(color, 1, Qt::DashLine));
@@ -180,44 +275,86 @@ void RegionCanvas::mousePressEvent(QMouseEvent *event) {
     if (!state_ || event->button() != Qt::LeftButton || regionIndex_ < 0)
         return;
     const QPointF n = toNormalized(event->position());
-    {
-    std::lock_guard<std::mutex> lock(state_->mutex);
-    if (regionIndex_ >= state_->regions.size())
+
+    if (event->modifiers().testFlag(Qt::ShiftModifier)) {
+        QImage preview;
+        {
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            if (regionIndex_ >= state_->regions.size()) return;
+            preview = state_->preview;
+        }
+        const QImage mask = makeSmartMask(preview, n);
+        if (mask.isNull()) {
+            if (onMessage) onMessage("Не удалось выделить область: попробуй точку с более выраженной границей или используй Pen Tool.");
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            if (regionIndex_ >= state_->regions.size()) return;
+            state_->regions[regionIndex_].rasterMask = mask;
+            state_->regions[regionIndex_].contours.clear();
+            ++state_->revision;
+        }
+        if (onMessage) onMessage("Автовыделение создано. Это экспериментальная сегментация по цвету и границам, не нейросетевая модель.");
+        update();
+        if (onChanged) onChanged();
         return;
-    auto &region = state_->regions[regionIndex_];
-    if (penMode_) {
-        if (region.contours.isEmpty() || region.contours.last().closed)
-            region.contours.append(Contour{});
-        auto &contour = region.contours.last();
-        if (contour.anchors.size() >= 3 &&
-            QLineF(fromNormalized(n), fromNormalized(contour.anchors.first().point)).length() < 13.0) {
-            contour.closed = true;
-            dragging_ = false;
-        } else {
-            Anchor a;
-            a.point = n;
-            contour.anchors.append(a);
-            draggedContour_ = region.contours.size() - 1;
-            draggedAnchor_ = contour.anchors.size() - 1;
-            dragging_ = true;
-        }
-    } else {
-        double best = 16.0;
-        draggedAnchor_ = -1;
-        draggedContour_ = -1;
-        for (int ci = 0; ci < region.contours.size(); ++ci) {
-            for (int ai = 0; ai < region.contours[ci].anchors.size(); ++ai) {
-                const double d = QLineF(event->position(), fromNormalized(region.contours[ci].anchors[ai].point)).length();
-                if (d < best) { best = d; draggedContour_ = ci; draggedAnchor_ = ai; }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        if (regionIndex_ >= state_->regions.size())
+            return;
+        auto &region = state_->regions[regionIndex_];
+        if (penMode_) {
+            if (region.contours.isEmpty() || region.contours.last().closed)
+                region.contours.append(Contour{});
+            auto &contour = region.contours.last();
+            if (contour.anchors.size() >= 3 &&
+                QLineF(fromNormalized(n), fromNormalized(contour.anchors.first().point)).length() < 13.0) {
+                contour.closed = true;
+                dragging_ = false;
+                draggedAnchor_ = -1;
+                draggedContour_ = -1;
+            } else {
+                Anchor a;
+                a.point = n;
+                contour.anchors.append(a);
+                draggedContour_ = region.contours.size() - 1;
+                draggedAnchor_ = contour.anchors.size() - 1;
+                draggedHandle_ = 2;
+                dragging_ = true;
             }
+        } else {
+            double best = 13.0;
+            draggedAnchor_ = -1;
+            draggedContour_ = -1;
+            draggedHandle_ = 0;
+            for (int ci = 0; ci < region.contours.size(); ++ci) {
+                for (int ai = 0; ai < region.contours[ci].anchors.size(); ++ai) {
+                    const auto &anchor = region.contours[ci].anchors[ai];
+                    const QPointF p = fromNormalized(anchor.point);
+                    const double dAnchor = QLineF(event->position(), p).length();
+                    if (dAnchor < best) {
+                        best = dAnchor; draggedContour_ = ci; draggedAnchor_ = ai; draggedHandle_ = 0;
+                    }
+                    if (!anchor.inHandle.isNull()) {
+                        const double d = QLineF(event->position(), fromNormalized(anchor.inHandle)).length();
+                        if (d < best) {
+                            best = d; draggedContour_ = ci; draggedAnchor_ = ai; draggedHandle_ = 1;
+                        }
+                    }
+                    if (!anchor.outHandle.isNull()) {
+                        const double d = QLineF(event->position(), fromNormalized(anchor.outHandle)).length();
+                        if (d < best) {
+                            best = d; draggedContour_ = ci; draggedAnchor_ = ai; draggedHandle_ = 2;
+                        }
+                    }
+                }
+            }
+            dragging_ = draggedAnchor_ >= 0;
         }
-        dragging_ = draggedAnchor_ >= 0;
-    }
-    if (dragging_ && event->buttons().testFlag(Qt::LeftButton) && penMode_) {
-        auto &a = region.contours[draggedContour_].anchors[draggedAnchor_];
-        a.outHandle = n;
-    }
-    ++state_->revision;
+        ++state_->revision;
     }
     update();
     if (onChanged) onChanged();
@@ -241,6 +378,10 @@ void RegionCanvas::mouseMoveEvent(QMouseEvent *event) {
             const QPointF delta = n - a.point;
             a.outHandle = n;
             a.inHandle = a.point - delta;
+        } else if (draggedHandle_ == 1) {
+            a.inHandle = n;
+        } else if (draggedHandle_ == 2) {
+            a.outHandle = n;
         } else {
             const QPointF delta = n - a.point;
             a.point = n;
@@ -257,6 +398,7 @@ void RegionCanvas::mouseReleaseEvent(QMouseEvent *event) {
     dragging_ = false;
     draggedAnchor_ = -1;
     draggedContour_ = -1;
+    draggedHandle_ = 0;
 }
 
 EditorDock::EditorDock(QWidget *parent) : QWidget(parent) {
