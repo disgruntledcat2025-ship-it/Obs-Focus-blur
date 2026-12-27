@@ -13,7 +13,7 @@
       "baseUrl": "https://github.com/obsproject/obs-deps/releases/download",
       "label": "Pre-Built obs-deps",
       "hashes": {
-        "windows": "c8c642c1070dc31ce9a0f1e4cef5bb992f4bff4882255788b5da12129e85caa7"
+        "windows-x64": "c8c642c1070dc31ce9a0f1e4cef5bb992f4bff4882255788b5da12129e85caa7"
       }
     },
     "qt6": {
@@ -21,7 +21,7 @@
       "baseUrl": "https://github.com/obsproject/obs-deps/releases/download",
       "label": "Pre-Built Qt6",
       "hashes": {
-        "windows": "0e76bf0555dd5382838850b748d3dcfab44e1a1058441309ab54e1a65b156d0a"
+        "windows-x64": "0e76bf0555dd5382838850b748d3dcfab44e1a1058441309ab54e1a65b156d0a"
       }
     }
   },
