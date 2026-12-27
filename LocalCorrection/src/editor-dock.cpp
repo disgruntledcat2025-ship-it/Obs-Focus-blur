@@ -274,7 +274,7 @@ void RegionCanvas::paintEvent(QPaintEvent *) {
                      Qt::AlignLeft | Qt::AlignVCenter, penMode_ ? "PEN TOOL · клик — точка, перетаскивание — кривая" : "РЕДАКТИРОВАНИЕ · перетаскивай точки");
 }
 void RegionCanvas::mousePressEvent(QMouseEvent *event) {
-    if (!state_ || event->button() != Qt::LeftButton || regionIndex_ < 0)
+    if (!state_ || event->button() != Qt::LeftButton)
         return;
     const QPointF n = toNormalized(event->position());
 
@@ -282,7 +282,6 @@ void RegionCanvas::mousePressEvent(QMouseEvent *event) {
         QImage preview;
         {
             std::lock_guard<std::mutex> lock(state_->mutex);
-            if (regionIndex_ >= state_->regions.size()) return;
             preview = state_->preview;
         }
         const QImage mask = makeSmartMask(preview, n);
@@ -290,18 +289,33 @@ void RegionCanvas::mousePressEvent(QMouseEvent *event) {
             if (onMessage) onMessage("Не удалось выделить область: попробуй точку с более выраженной границей или используй Pen Tool.");
             return;
         }
+        bool createdRegion = false;
         {
             std::lock_guard<std::mutex> lock(state_->mutex);
-            if (regionIndex_ >= state_->regions.size()) return;
+            if (regionIndex_ < 0 || regionIndex_ >= state_->regions.size()) {
+                if (state_->regions.size() >= MaxRegions) {
+                    if (onMessage) onMessage("Достигнут лимит: в фильтре может быть до 8 областей.");
+                    return;
+                }
+                Region region;
+                region.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                region.name = QString("Область %1").arg(state_->regions.size() + 1);
+                state_->regions.append(region);
+                regionIndex_ = state_->regions.size() - 1;
+                createdRegion = true;
+            }
             state_->regions[regionIndex_].rasterMask = mask;
             state_->regions[regionIndex_].contours.clear();
             ++state_->revision;
         }
+        if (createdRegion && onRegionCreated) onRegionCreated(regionIndex_);
         if (onMessage) onMessage("Автовыделение создано. Это экспериментальная сегментация по цвету и границам, не нейросетевая модель.");
         update();
         if (onChanged) onChanged();
         return;
     }
+    if (regionIndex_ < 0)
+        return;
 
     {
         std::lock_guard<std::mutex> lock(state_->mutex);
@@ -571,6 +585,11 @@ EditorDock::EditorDock(QWidget *parent) : QWidget(parent) {
 
     canvas_->onChanged = [this] { markChanged(); refreshRegionList(); };
     canvas_->onMessage = [this](const QString &message) { status_->setText(message); };
+    canvas_->onRegionCreated = [this](int row) {
+        selectedRegion_ = row;
+        refreshRegionList();
+        refreshControls();
+    };
     historyTimer_ = new QTimer(this);
     historyTimer_->setSingleShot(true);
     historyTimer_->setInterval(400);
