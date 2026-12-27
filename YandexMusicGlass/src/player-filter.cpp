@@ -23,6 +23,8 @@
 #include <QString>
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -916,7 +918,7 @@ void registerPlayerFilter()
         return;
     }
 
-    const char *errors = nullptr;
+    char *errors = nullptr;
     obs_enter_graphics();
     g_effect = gs_effect_create_from_file(effectPath, &errors);
     obs_leave_graphics();
@@ -925,6 +927,7 @@ void registerPlayerFilter()
         blog(LOG_ERROR, "[YandexMusicGlass] Effect compilation failed: %s",
              errors ? errors : "unknown shader error");
     }
+    bfree(errors);
     bfree(effectPath);
 
     obs_register_source(&g_filterInfo);
