@@ -79,3 +79,23 @@ technique Draw
         pixel_shader = PSDraw(v_in);
     }
 }
+
+float4 PSStandalone(VertData v_in) : TARGET
+{
+    float2 uv = v_in.uv;
+    float2 local = (uv - playerRect.xy) / max(playerRect.zw, float2(0.0001, 0.0001));
+    if (local.x < 0.0 || local.y < 0.0 || local.x > 1.0 || local.y > 1.0 || opacity <= 0.0001)
+        return float4(0.0, 0.0, 0.0, 0.0);
+
+    float4 ui = widget.Sample(widgetSampler, local);
+    return float4(ui.rgb, ui.a * saturate(opacity));
+}
+
+technique DrawStandalone
+{
+    pass
+    {
+        vertex_shader = VSDefault(v_in);
+        pixel_shader = PSStandalone(v_in);
+    }
+}
