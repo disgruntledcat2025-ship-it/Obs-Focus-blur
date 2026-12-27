@@ -18,6 +18,8 @@
 #include <QGridLayout>
 #include <QLineF>
 #include <QSignalBlocker>
+#include <QTransform>
+#include <cstdint>
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
