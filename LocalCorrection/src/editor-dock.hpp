@@ -21,6 +21,7 @@ public:
     void setRegionIndex(int index);
     void setPenMode(bool enabled);
     std::function<void()> onChanged;
+    std::function<void(const QString &)> onMessage;
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -38,6 +39,7 @@ private:
     bool dragging_ = false;
     int draggedAnchor_ = -1;
     int draggedContour_ = -1;
+    int draggedHandle_ = 0; // 0 = anchor, 1 = incoming handle, 2 = outgoing handle.
 };
 
 class EditorDock final : public QWidget {
