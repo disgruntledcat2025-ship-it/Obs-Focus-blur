@@ -1,5 +1,5 @@
 #define MyAppName "Yandex Music Glass Player"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.2.0"
 #define MyAppPublisher "Nikita"
 
 [Setup]
@@ -7,7 +7,7 @@ AppId=YandexMusicGlass.OBSStudio.Plugin
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-VersionInfoVersion=0.1.0.0
+VersionInfoVersion=0.2.0.0
 VersionInfoProductName=Yandex Music Glass Player for OBS
 VersionInfoDescription=Liquid Glass Yandex Music player plugin for OBS Studio
 DefaultDirName={autopf}\obs-studio
@@ -33,7 +33,7 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 [Messages]
 russian.WelcomeLabel2=Этот мастер установит интерактивный Yandex Music Glass Player для OBS Studio.%n%nПеред установкой полностью закрой OBS Studio.%n%nПлагин читает медиаданные из Windows Media Session, не запрашивает пароль Яндекс ID и добавляется как интерактивный источник сцены.
 russian.FinishedHeadingLabel=Yandex Music Glass Player установлен
-russian.FinishedLabel=Установка завершена.%n%nСоздай выходную сцену, добавь в неё исходную сцену как фон, затем добавь источник Yandex Music Glass Player поверх неё.%n%nВ свойствах плеера выбери фоновую сцену. Для нажатия кнопок открой «Взаимодействовать» у источника плеера.
+russian.FinishedLabel=Установка завершена.%n%nДобавь источник Yandex Music Glass Player прямо в свою обычную сцену OBS.%n%nВ свойствах источника нажми «Обновить список медиаплееров» и выбери Яндекс Музыку или браузер. Выбор отдельной фоновой сцены теперь необязателен.
 
 [Code]
 var
