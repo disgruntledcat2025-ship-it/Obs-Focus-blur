@@ -7,6 +7,7 @@
 #include <QPointF>
 #include <QString>
 #include <QVector>
+#include <QHash>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -59,6 +60,8 @@ struct FilterState {
     QString id;
     QString displayName;
     QVector<Region> regions;
+    QHash<QString, QVector<Region>> sceneProfiles;
+    QString activeSceneName;
     QImage preview;
     uint64_t revision = 1;
     uint64_t lastPreviewNs = 0;
@@ -73,6 +76,7 @@ Region regionFromJson(const QJsonObject &object);
 QString serializeRegions(const QVector<Region> &regions);
 QVector<Region> deserializeRegions(const QString &json);
 void registerFilterState(const FilterStatePtr &state);
+void setActiveScene(const QString &sceneName);
 void unregisterFilterState(const FilterStatePtr &state);
 QVector<FilterStatePtr> registeredFilterStates();
 void loadStateFromSettings(const FilterStatePtr &state, obs_data_t *settings);
