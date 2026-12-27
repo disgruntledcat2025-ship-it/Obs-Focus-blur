@@ -1,0 +1,942 @@
+#include "player-filter.hpp"
+
+#include <obs.h>
+#include <obs-interaction.h>
+#include <graphics/graphics.h>
+#include <graphics/effect.h>
+#include <graphics/vec2.h>
+#include <graphics/vec4.h>
+
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Media.Control.h>
+#include <winrt/Windows.Storage.Streams.h>
+#include <winrt/base.h>
+
+#include <QColor>
+#include <QFont>
+#include <QFontMetrics>
+#include <QImage>
+#include <QLinearGradient>
+#include <QPainter>
+#include <QPainterPath>
+#include <QRadialGradient>
+#include <QString>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace ymgp {
+namespace {
+using namespace std::chrono_literals;
+using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSession;
+using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
+using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus;
+
+constexpr int kImageWidth = 1200;
+constexpr int kImageHeight = 500;
+
+enum class PlayerCommand {
+    Previous,
+    Toggle,
+    Next,
+    Play,
+    Pause
+};
+
+struct PlayerState {
+    QString title;
+    QString artist;
+    QString album;
+    QString sourceId;
+    QImage cover;
+    double position = 0.0;
+    double duration = 0.0;
+    bool playing = false;
+};
+
+struct FilterData {
+    obs_source_t *source = nullptr;
+
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::thread worker;
+    std::atomic<bool> stopping{false};
+    std::deque<PlayerCommand> commands;
+
+    PlayerState state;
+    QImage overlay;
+    uint64_t overlayRevision = 1;
+    bool targetVisible = false;
+
+    int sourceMode = 0;
+    int xPercent = 5;
+    int yPercent = 5;
+    int widthPercent = 47;
+    int blurStrength = 82;
+    int fadeMs = 360;
+
+    int hoveredButton = -1;
+    uint32_t frameWidth = 1920;
+    uint32_t frameHeight = 1080;
+
+    gs_texture_t *widgetTexture = nullptr;
+    uint64_t uploadedRevision = 0;
+    float opacity = 0.0f;
+};
+
+gs_effect_t *g_effect = nullptr;
+
+QString formatTime(double seconds)
+{
+    if (!std::isfinite(seconds) || seconds < 0.0)
+        seconds = 0.0;
+    const int total = static_cast<int>(seconds);
+    return QStringLiteral("%1:%2")
+        .arg(total / 60)
+        .arg(total % 60, 2, 10, QLatin1Char('0'));
+}
+
+QImage cropSquare(const QImage &source, int size)
+{
+    if (source.isNull())
+        return {};
+    const QImage scaled = source.scaled(size, size, Qt::KeepAspectRatioByExpanding,
+                                         Qt::SmoothTransformation);
+    const int left = std::max(0, (scaled.width() - size) / 2);
+    const int top = std::max(0, (scaled.height() - size) / 2);
+    return scaled.copy(left, top, size, size).convertToFormat(QImage::Format_RGBA8888);
+}
+
+void drawPrevious(QPainter &p, const QPointF &center)
+{
+    QPainterPath triangle;
+    triangle.moveTo(center.x() + 15, center.y() - 19);
+    triangle.lineTo(center.x() - 10, center.y());
+    triangle.lineTo(center.x() + 15, center.y() + 19);
+    triangle.closeSubpath();
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(255, 255, 255, 245));
+    p.drawRoundedRect(QRectF(center.x() - 22, center.y() - 19, 6, 38), 2, 2);
+    p.drawPath(triangle);
+}
+
+void drawNext(QPainter &p, const QPointF &center)
+{
+    QPainterPath triangle;
+    triangle.moveTo(center.x() - 15, center.y() - 19);
+    triangle.lineTo(center.x() + 10, center.y());
+    triangle.lineTo(center.x() - 15, center.y() + 19);
+    triangle.closeSubpath();
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(255, 255, 255, 245));
+    p.drawRoundedRect(QRectF(center.x() + 16, center.y() - 19, 6, 38), 2, 2);
+    p.drawPath(triangle);
+}
+
+void drawPause(QPainter &p, const QPointF &center)
+{
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(255, 255, 255, 248));
+    p.drawRoundedRect(QRectF(center.x() - 15, center.y() - 21, 10, 42), 3, 3);
+    p.drawRoundedRect(QRectF(center.x() + 5, center.y() - 21, 10, 42), 3, 3);
+}
+
+QImage drawPlayerCard(const PlayerState &state, int hoverButton)
+{
+    QImage image(kImageWidth, kImageHeight, QImage::Format_RGBA8888);
+    image.fill(Qt::transparent);
+
+    QPainter p(&image);
+    p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing |
+                     QPainter::SmoothPixmapTransform, true);
+
+    const QRectF panel(12, 12, 1176, 476);
+    QPainterPath panelPath;
+    panelPath.addRoundedRect(panel, 76, 76);
+
+    // Subtle blue aura and a narrow glass edge.
+    for (int i = 7; i >= 1; --i) {
+        const int alpha = 2 + (8 - i) * 2;
+        p.setPen(QPen(QColor(90, 178, 255, alpha), i * 2.0));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(panel.adjusted(-i * 1.5, -i * 1.5, i * 1.5, i * 1.5),
+                          80 + i, 80 + i);
+    }
+
+    QLinearGradient glass(panel.topLeft(), panel.bottomRight());
+    glass.setColorAt(0.0, QColor(229, 244, 255, 105));
+    glass.setColorAt(0.28, QColor(124, 190, 239, 72));
+    glass.setColorAt(0.62, QColor(19, 75, 192, 118));
+    glass.setColorAt(1.0, QColor(44, 142, 236, 91));
+    p.fillPath(panelPath, glass);
+
+    p.save();
+    p.setClipPath(panelPath);
+
+    QRadialGradient highlight(QPointF(335, 55), 820);
+    highlight.setColorAt(0.0, QColor(255, 255, 255, 96));
+    highlight.setColorAt(0.42, QColor(199, 235, 255, 35));
+    highlight.setColorAt(1.0, QColor(255, 255, 255, 0));
+    p.fillRect(panel, highlight);
+
+    QLinearGradient blueSweep(0, 210, 1200, 480);
+    blueSweep.setColorAt(0.0, QColor(255, 255, 255, 8));
+    blueSweep.setColorAt(0.35, QColor(32, 107, 245, 62));
+    blueSweep.setColorAt(0.7, QColor(10, 59, 196, 105));
+    blueSweep.setColorAt(1.0, QColor(118, 202, 255, 30));
+    p.fillRect(panel, blueSweep);
+
+    QPainterPath reflection;
+    reflection.moveTo(20, 35);
+    reflection.cubicTo(260, 15, 470, 70, 685, 24);
+    reflection.cubicTo(850, -3, 1050, 42, 1180, 68);
+    reflection.lineTo(1180, 120);
+    reflection.cubicTo(890, 75, 570, 96, 310, 85);
+    reflection.cubicTo(160, 80, 75, 100, 20, 110);
+    reflection.closeSubpath();
+    QLinearGradient reflectionGradient(0, 20, 0, 130);
+    reflectionGradient.setColorAt(0.0, QColor(255, 255, 255, 70));
+    reflectionGradient.setColorAt(1.0, QColor(255, 255, 255, 0));
+    p.fillPath(reflection, reflectionGradient);
+
+    const QRectF coverRect(82, 104, 248, 248);
+    const QImage cover = cropSquare(state.cover, 248);
+    QPainterPath coverPath;
+    coverPath.addRoundedRect(coverRect, 39, 39);
+    p.save();
+    p.setClipPath(coverPath);
+    if (!cover.isNull()) {
+        p.drawImage(coverRect, cover);
+    } else {
+        QLinearGradient placeholder(coverRect.topLeft(), coverRect.bottomRight());
+        placeholder.setColorAt(0.0, QColor(19, 72, 157, 240));
+        placeholder.setColorAt(1.0, QColor(90, 190, 246, 225));
+        p.fillRect(coverRect, placeholder);
+        p.setPen(QColor(255, 255, 255, 215));
+        QFont noteFont(QStringLiteral("Segoe UI Symbol"), 88, QFont::DemiBold);
+        p.setFont(noteFont);
+        p.drawText(coverRect, Qt::AlignCenter, QString::fromUtf8("♫"));
+    }
+    p.restore();
+
+    // Fine glass highlight around the cover tile.
+    p.setPen(QPen(QColor(255, 255, 255, 85), 1.3));
+    p.setBrush(Qt::NoBrush);
+    p.drawPath(coverPath);
+
+    const QString title = state.title.isEmpty()
+        ? QStringLiteral("Ожидание Яндекс Музыки")
+        : state.title;
+    const QString artist = state.artist.isEmpty()
+        ? QStringLiteral("Запусти воспроизведение")
+        : state.artist;
+
+    QFont titleFont(QStringLiteral("Segoe UI"), 43, QFont::DemiBold);
+    p.setFont(titleFont);
+    p.setPen(QColor(255, 255, 255, 250));
+    const QFontMetrics titleMetrics(titleFont);
+    p.drawText(QRectF(390, 105, 735, 76), Qt::AlignLeft | Qt::AlignVCenter,
+               titleMetrics.elidedText(title, Qt::ElideRight, 730));
+
+    QFont artistFont(QStringLiteral("Segoe UI"), 31, QFont::Normal);
+    p.setFont(artistFont);
+    p.setPen(QColor(242, 248, 255, 226));
+    const QFontMetrics artistMetrics(artistFont);
+    p.drawText(QRectF(392, 174, 725, 58), Qt::AlignLeft | Qt::AlignVCenter,
+               artistMetrics.elidedText(artist, Qt::ElideRight, 720));
+
+    // Timeline: Windows updates the real position; no local fake playback state.
+    const double duration = std::max(0.0, state.duration);
+    const double position = duration > 0.0 ? std::clamp(state.position, 0.0, duration) : 0.0;
+    const double progress = duration > 0.0 ? position / duration : 0.0;
+
+    QFont timeFont(QStringLiteral("Segoe UI"), 23, QFont::Normal);
+    p.setFont(timeFont);
+    p.setPen(QColor(255, 255, 255, 235));
+    p.drawText(QRectF(105, 258, 170, 36), Qt::AlignLeft | Qt::AlignVCenter,
+               formatTime(position));
+    p.drawText(QRectF(925, 258, 170, 36), Qt::AlignRight | Qt::AlignVCenter,
+               QStringLiteral("-") + formatTime(std::max(0.0, duration - position)));
+
+    const QRectF bar(105, 310, 990, 9);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(235, 246, 255, 85));
+    p.drawRoundedRect(bar, 5, 5);
+    QRectF filled = bar;
+    filled.setWidth(bar.width() * progress);
+    p.setBrush(QColor(255, 255, 255, 245));
+    if (filled.width() > 1.0)
+        p.drawRoundedRect(filled, 5, 5);
+
+    const QPointF knob(bar.left() + bar.width() * progress, bar.center().y());
+    p.setBrush(QColor(255, 255, 255, 250));
+    p.drawEllipse(knob, 9.5, 9.5);
+
+    const QPointF centers[3] = {QPointF(505, 410), QPointF(620, 410), QPointF(735, 410)};
+    for (int i = 0; i < 3; ++i) {
+        if (hoverButton == i) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(255, 255, 255, 32));
+            p.drawEllipse(centers[i], 45, 45);
+        }
+    }
+    drawPrevious(p, centers[0]);
+    drawPause(p, centers[1]);
+    drawNext(p, centers[2]);
+
+    p.restore();
+
+    p.setPen(QPen(QColor(242, 251, 255, 112), 1.6));
+    p.setBrush(Qt::NoBrush);
+    p.drawPath(panelPath);
+
+    return image;
+}
+
+QImage readThumbnail(
+    const winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties &properties)
+{
+    try {
+        auto thumbnail = properties.Thumbnail();
+        if (!thumbnail)
+            return {};
+
+        auto stream = thumbnail.OpenReadAsync().get();
+        const uint64_t reported = stream.Size();
+        if (reported == 0 || reported > 8ULL * 1024ULL * 1024ULL)
+            return {};
+
+        const uint32_t count = static_cast<uint32_t>(reported);
+        winrt::Windows::Storage::Streams::Buffer buffer(count);
+        stream.ReadAsync(buffer, count,
+            winrt::Windows::Storage::Streams::InputStreamOptions::None).get();
+
+        const uint32_t length = buffer.Length();
+        if (length == 0 || length > count)
+            return {};
+
+        auto reader = winrt::Windows::Storage::Streams::DataReader::FromBuffer(buffer);
+        std::vector<uint8_t> bytes(length);
+        reader.ReadBytes(winrt::array_view<uint8_t>{bytes.data(), bytes.data() + bytes.size()});
+        return QImage::fromData(bytes.data(), static_cast<int>(bytes.size()))
+            .convertToFormat(QImage::Format_RGBA8888);
+    } catch (const winrt::hresult_error &) {
+        return {};
+    } catch (...) {
+        return {};
+    }
+}
+
+std::string lowerAscii(std::string value)
+{
+    std::transform(value.begin(), value.end(), value.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return value;
+}
+
+bool isBrowserApp(const std::string &id)
+{
+    const std::string lower = lowerAscii(id);
+    return lower.find("chrome") != std::string::npos ||
+           lower.find("msedge") != std::string::npos ||
+           lower.find("firefox") != std::string::npos ||
+           lower.find("opera") != std::string::npos ||
+           lower.find("yandex") != std::string::npos;
+}
+
+GlobalSystemMediaTransportControlsSession chooseSession(
+    const GlobalSystemMediaTransportControlsSessionManager &manager,
+    int mode)
+{
+    auto current = manager.GetCurrentSession();
+
+    if (mode == 0)
+        return current;
+
+    auto sessions = manager.GetSessions();
+    if (mode == 1) {
+        for (const auto &session : sessions) {
+            const std::string id = lowerAscii(winrt::to_string(session.SourceAppUserModelId()));
+            if (id.find("yandex") != std::string::npos)
+                return session;
+        }
+        return nullptr;
+    }
+
+    if (mode == 2) {
+        if (current) {
+            const auto id = winrt::to_string(current.SourceAppUserModelId());
+            if (isBrowserApp(id))
+                return current;
+        }
+        for (const auto &session : sessions) {
+            if (isBrowserApp(winrt::to_string(session.SourceAppUserModelId())))
+                return session;
+        }
+        return nullptr;
+    }
+
+    if (current)
+        return current;
+
+    for (const auto &session : sessions) {
+        try {
+            if (session.GetPlaybackInfo().PlaybackStatus() ==
+                GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+                return session;
+        } catch (...) {
+        }
+    }
+    return nullptr;
+}
+
+void setFrame(FilterData *data, const PlayerState &state)
+{
+    int hover = -1;
+    {
+        std::lock_guard<std::mutex> lock(data->mutex);
+        hover = data->hoveredButton;
+    }
+    QImage frame = drawPlayerCard(state, hover);
+    {
+        std::lock_guard<std::mutex> lock(data->mutex);
+        data->state = state;
+        data->overlay = std::move(frame);
+        ++data->overlayRevision;
+        data->targetVisible = state.playing && !state.title.trimmed().isEmpty();
+    }
+}
+
+void redrawForHover(FilterData *data)
+{
+    PlayerState snapshot;
+    int hover = -1;
+    {
+        std::lock_guard<std::mutex> lock(data->mutex);
+        snapshot = data->state;
+        hover = data->hoveredButton;
+    }
+    QImage frame = drawPlayerCard(snapshot, hover);
+    {
+        std::lock_guard<std::mutex> lock(data->mutex);
+        data->overlay = std::move(frame);
+        ++data->overlayRevision;
+    }
+}
+
+void executeCommand(const GlobalSystemMediaTransportControlsSession &session,
+                    PlayerCommand command)
+{
+    if (!session)
+        return;
+    try {
+        switch (command) {
+        case PlayerCommand::Previous:
+            session.TrySkipPreviousAsync().get();
+            break;
+        case PlayerCommand::Toggle:
+            session.TryTogglePlayPauseAsync().get();
+            break;
+        case PlayerCommand::Next:
+            session.TrySkipNextAsync().get();
+            break;
+        case PlayerCommand::Play:
+            session.TryPlayAsync().get();
+            break;
+        case PlayerCommand::Pause:
+            session.TryPauseAsync().get();
+            break;
+        }
+    } catch (const winrt::hresult_error &error) {
+        blog(LOG_WARNING, "[YandexMusicGlass] Playback command was rejected: %s",
+             winrt::to_string(error.message()).c_str());
+    } catch (...) {
+        blog(LOG_WARNING, "[YandexMusicGlass] Playback command failed.");
+    }
+}
+
+void mediaWorker(FilterData *data)
+{
+    try {
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    } catch (const winrt::hresult_error &error) {
+        blog(LOG_ERROR, "[YandexMusicGlass] Could not initialize Windows media session: %s",
+             winrt::to_string(error.message()).c_str());
+        return;
+    }
+
+    GlobalSystemMediaTransportControlsSessionManager manager{nullptr};
+    PlayerState previousState;
+    std::string previousSignature;
+    bool managerLogged = false;
+
+    while (!data->stopping.load()) {
+        try {
+            if (!manager) {
+                manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().get();
+                managerLogged = false;
+            }
+
+            int mode = 0;
+            {
+                std::lock_guard<std::mutex> lock(data->mutex);
+                mode = data->sourceMode;
+            }
+
+            auto session = chooseSession(manager, mode);
+            PlayerState next = previousState;
+            next.playing = false;
+
+            if (session) {
+                next.sourceId = QString::fromStdString(
+                    winrt::to_string(session.SourceAppUserModelId()));
+
+                const auto playback = session.GetPlaybackInfo();
+                next.playing = playback.PlaybackStatus() ==
+                    GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+
+                auto properties = session.TryGetMediaPropertiesAsync().get();
+                if (properties) {
+                    next.title = QString::fromStdString(winrt::to_string(properties.Title()));
+                    next.artist = QString::fromStdString(winrt::to_string(properties.Artist()));
+                    next.album = QString::fromStdString(winrt::to_string(properties.AlbumTitle()));
+
+                    const std::string signature =
+                        winrt::to_string(session.SourceAppUserModelId()) + "|" +
+                        winrt::to_string(properties.Title()) + "|" +
+                        winrt::to_string(properties.Artist()) + "|" +
+                        winrt::to_string(properties.AlbumTitle());
+
+                    if (signature != previousSignature || previousState.cover.isNull()) {
+                        next.cover = readThumbnail(properties);
+                        previousSignature = signature;
+                    }
+                }
+
+                try {
+                    const auto timeline = session.GetTimelineProperties();
+                    const double start = static_cast<double>(timeline.StartTime().count()) / 10000000.0;
+                    const double end = static_cast<double>(timeline.EndTime().count()) / 10000000.0;
+                    const double position = static_cast<double>(timeline.Position().count()) / 10000000.0;
+                    next.duration = std::max(0.0, end - start);
+                    next.position = std::max(0.0, position - start);
+                    if (next.duration > 0.0)
+                        next.position = std::min(next.position, next.duration);
+                } catch (...) {
+                    // Timeline information is optional for some media sessions.
+                }
+
+                if (!managerLogged) {
+                    blog(LOG_INFO, "[YandexMusicGlass] Connected to Windows media session: %s",
+                         winrt::to_string(session.SourceAppUserModelId()).c_str());
+                    managerLogged = true;
+                }
+            } else {
+                next.playing = false;
+                next.sourceId.clear();
+            }
+
+            setFrame(data, next);
+            previousState = next;
+
+            std::deque<PlayerCommand> pending;
+            {
+                std::lock_guard<std::mutex> lock(data->mutex);
+                pending.swap(data->commands);
+            }
+            for (const auto command : pending)
+                executeCommand(session, command);
+        } catch (const winrt::hresult_error &error) {
+            blog(LOG_WARNING, "[YandexMusicGlass] Windows media session temporarily unavailable: %s",
+                 winrt::to_string(error.message()).c_str());
+            manager = nullptr;
+            PlayerState hidden = previousState;
+            hidden.playing = false;
+            setFrame(data, hidden);
+        } catch (const std::exception &error) {
+            blog(LOG_WARNING, "[YandexMusicGlass] Media polling error: %s", error.what());
+            manager = nullptr;
+            PlayerState hidden = previousState;
+            hidden.playing = false;
+            setFrame(data, hidden);
+        } catch (...) {
+            blog(LOG_WARNING, "[YandexMusicGlass] Unknown media polling error.");
+            manager = nullptr;
+            PlayerState hidden = previousState;
+            hidden.playing = false;
+            setFrame(data, hidden);
+        }
+
+        std::unique_lock<std::mutex> lock(data->mutex);
+        data->wake.wait_for(lock, 250ms, [data] {
+            return data->stopping.load() || !data->commands.empty();
+        });
+    }
+
+    manager = nullptr;
+    winrt::uninit_apartment();
+}
+
+void queueCommand(FilterData *data, PlayerCommand command)
+{
+    {
+        std::lock_guard<std::mutex> lock(data->mutex);
+        data->commands.push_back(command);
+    }
+    data->wake.notify_one();
+}
+
+int hitTestButton(FilterData *data, int x, int y)
+{
+    uint32_t frameWidth = 1920;
+    uint32_t frameHeight = 1080;
+    int xPercent = 5, yPercent = 5, widthPercent = 47;
+    {
+        std::lock_guard<std::mutex> lock(data->mutex);
+        frameWidth = data->frameWidth;
+        frameHeight = data->frameHeight;
+        xPercent = data->xPercent;
+        yPercent = data->yPercent;
+        widthPercent = data->widthPercent;
+    }
+
+    const double cardWidth = static_cast<double>(frameWidth) * widthPercent / 100.0;
+    const double cardHeight = cardWidth * static_cast<double>(kImageHeight) / kImageWidth;
+    const double left = std::min<double>(frameWidth - cardWidth,
+        static_cast<double>(frameWidth) * xPercent / 100.0);
+    const double top = std::min<double>(frameHeight - cardHeight,
+        static_cast<double>(frameHeight) * yPercent / 100.0);
+    const double localX = (x - left) * kImageWidth / cardWidth;
+    const double localY = (y - top) * kImageHeight / cardHeight;
+
+    if (localY < 360.0 || localY > 470.0)
+        return -1;
+    if (localX >= 455.0 && localX <= 565.0)
+        return 0;
+    if (localX >= 565.0 && localX <= 675.0)
+        return 1;
+    if (localX >= 675.0 && localX <= 785.0)
+        return 2;
+    return -1;
+}
+
+void *filterCreate(obs_data_t *settings, obs_source_t *source)
+{
+    auto *data = new FilterData();
+    data->source = source;
+    data->sourceMode = static_cast<int>(obs_data_get_int(settings, "source_mode"));
+    data->xPercent = static_cast<int>(obs_data_get_int(settings, "x_percent"));
+    data->yPercent = static_cast<int>(obs_data_get_int(settings, "y_percent"));
+    data->widthPercent = static_cast<int>(obs_data_get_int(settings, "width_percent"));
+    data->blurStrength = static_cast<int>(obs_data_get_int(settings, "blur_strength"));
+    data->fadeMs = static_cast<int>(obs_data_get_int(settings, "fade_ms"));
+    data->overlay = drawPlayerCard(data->state, -1);
+    data->worker = std::thread(mediaWorker, data);
+    return data;
+}
+
+void filterDestroy(void *opaque)
+{
+    auto *data = static_cast<FilterData *>(opaque);
+    if (!data)
+        return;
+
+    data->stopping.store(true);
+    data->wake.notify_one();
+    if (data->worker.joinable())
+        data->worker.join();
+
+    obs_enter_graphics();
+    if (data->widgetTexture)
+        gs_texture_destroy(data->widgetTexture);
+    data->widgetTexture = nullptr;
+    obs_leave_graphics();
+
+    delete data;
+}
+
+void filterUpdate(void *opaque, obs_data_t *settings)
+{
+    auto *data = static_cast<FilterData *>(opaque);
+    if (!data)
+        return;
+
+    {
+        std::lock_guard<std::mutex> lock(data->mutex);
+        data->sourceMode = static_cast<int>(obs_data_get_int(settings, "source_mode"));
+        data->xPercent = static_cast<int>(obs_data_get_int(settings, "x_percent"));
+        data->yPercent = static_cast<int>(obs_data_get_int(settings, "y_percent"));
+        data->widthPercent = static_cast<int>(obs_data_get_int(settings, "width_percent"));
+        data->blurStrength = static_cast<int>(obs_data_get_int(settings, "blur_strength"));
+        data->fadeMs = static_cast<int>(obs_data_get_int(settings, "fade_ms"));
+    }
+    data->wake.notify_one();
+}
+
+void filterDefaults(obs_data_t *settings)
+{
+    obs_data_set_default_int(settings, "source_mode", 0);
+    obs_data_set_default_int(settings, "x_percent", 5);
+    obs_data_set_default_int(settings, "y_percent", 5);
+    obs_data_set_default_int(settings, "width_percent", 47);
+    obs_data_set_default_int(settings, "blur_strength", 82);
+    obs_data_set_default_int(settings, "fade_ms", 360);
+}
+
+obs_properties_t *filterProperties(void *)
+{
+    obs_properties_t *properties = obs_properties_create();
+
+    obs_property_t *sourceMode = obs_properties_add_list(
+        properties, "source_mode", "Источник медиасессии",
+        OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+    obs_property_list_add_int(sourceMode, "Автоматически — активная сессия Windows", 0);
+    obs_property_list_add_int(sourceMode, "Только приложение Яндекс Музыки", 1);
+    obs_property_list_add_int(sourceMode, "Браузерная медиасессия", 2);
+    obs_property_list_add_int(sourceMode, "Любая активная медиасессия", 3);
+
+    obs_properties_add_int_slider(properties, "x_percent", "Положение слева (%)", 0, 100, 1);
+    obs_properties_add_int_slider(properties, "y_percent", "Положение сверху (%)", 0, 100, 1);
+    obs_properties_add_int_slider(properties, "width_percent", "Ширина карточки (%)", 25, 72, 1);
+    obs_properties_add_int_slider(properties, "blur_strength", "Размытие фона", 0, 100, 1);
+    obs_properties_add_int_slider(properties, "fade_ms", "Длительность появления/скрытия (мс)", 100, 1400, 20);
+
+    return properties;
+}
+
+void filterTick(void *opaque, float seconds)
+{
+    auto *data = static_cast<FilterData *>(opaque);
+    if (!data)
+        return;
+
+    bool visible = false;
+    int fadeMs = 360;
+    {
+        std::lock_guard<std::mutex> lock(data->mutex);
+        visible = data->targetVisible;
+        fadeMs = data->fadeMs;
+    }
+
+    const float duration = std::max(0.1f, static_cast<float>(fadeMs) / 1000.0f);
+    const float step = std::max(0.0f, seconds) / duration;
+    if (visible)
+        data->opacity = std::min(1.0f, data->opacity + step);
+    else
+        data->opacity = std::max(0.0f, data->opacity - step);
+}
+
+void filterRender(void *opaque, gs_effect_t *)
+{
+    auto *data = static_cast<FilterData *>(opaque);
+    if (!data || !g_effect || data->opacity <= 0.001f) {
+        if (data)
+            obs_source_skip_video_filter(data->source);
+        return;
+    }
+
+    obs_source_t *target = obs_filter_get_target(data->source);
+    if (!target) {
+        obs_source_skip_video_filter(data->source);
+        return;
+    }
+
+    const uint32_t frameWidth = obs_source_get_width(target);
+    const uint32_t frameHeight = obs_source_get_height(target);
+    if (frameWidth == 0 || frameHeight == 0) {
+        obs_source_skip_video_filter(data->source);
+        return;
+    }
+
+    QImage overlay;
+    uint64_t revision = 0;
+    int xPercent = 5, yPercent = 5, widthPercent = 47, blurStrength = 82;
+    {
+        std::lock_guard<std::mutex> lock(data->mutex);
+        data->frameWidth = frameWidth;
+        data->frameHeight = frameHeight;
+        overlay = data->overlay;
+        revision = data->overlayRevision;
+        xPercent = data->xPercent;
+        yPercent = data->yPercent;
+        widthPercent = data->widthPercent;
+        blurStrength = data->blurStrength;
+    }
+
+    if (overlay.isNull()) {
+        obs_source_skip_video_filter(data->source);
+        return;
+    }
+
+    if (!data->widgetTexture) {
+        data->widgetTexture = gs_texture_create(kImageWidth, kImageHeight, GS_RGBA, 1, nullptr, GS_DYNAMIC);
+        data->uploadedRevision = 0;
+    }
+    if (!data->widgetTexture) {
+        obs_source_skip_video_filter(data->source);
+        return;
+    }
+
+    if (revision != data->uploadedRevision) {
+        const QImage rgba = overlay.convertToFormat(QImage::Format_RGBA8888);
+        gs_texture_set_image(data->widgetTexture, rgba.constBits(),
+            static_cast<uint32_t>(rgba.bytesPerLine()), false);
+        data->uploadedRevision = revision;
+    }
+
+    const double cardWidth = static_cast<double>(frameWidth) * widthPercent / 100.0;
+    const double cardHeight = cardWidth * static_cast<double>(kImageHeight) / kImageWidth;
+    const double left = std::clamp(static_cast<double>(frameWidth) * xPercent / 100.0,
+                                   0.0, std::max(0.0, static_cast<double>(frameWidth) - cardWidth));
+    const double top = std::clamp(static_cast<double>(frameHeight) * yPercent / 100.0,
+                                  0.0, std::max(0.0, static_cast<double>(frameHeight) - cardHeight));
+
+    struct vec4 rect;
+    vec4_set(&rect,
+        static_cast<float>(left / frameWidth),
+        static_cast<float>(top / frameHeight),
+        static_cast<float>(cardWidth / frameWidth),
+        static_cast<float>(cardHeight / frameHeight));
+
+    struct vec2 inverseSize;
+    vec2_set(&inverseSize, 1.0f / static_cast<float>(frameWidth),
+             1.0f / static_cast<float>(frameHeight));
+
+    if (!obs_source_process_filter_begin(data->source, GS_RGBA, OBS_ALLOW_DIRECT_RENDERING))
+        return;
+
+    gs_effect_set_texture(gs_effect_get_param_by_name(g_effect, "widget"), data->widgetTexture);
+    gs_effect_set_vec4(gs_effect_get_param_by_name(g_effect, "playerRect"), &rect);
+    gs_effect_set_vec2(gs_effect_get_param_by_name(g_effect, "inverseFrameSize"), &inverseSize);
+    gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "blurPixels"),
+                        20.0f * static_cast<float>(blurStrength) / 100.0f);
+    gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "opacity"), data->opacity);
+
+    obs_source_process_filter_end(data->source, g_effect, frameWidth, frameHeight);
+}
+
+void filterMouseClick(void *opaque, const obs_mouse_event *event,
+                      int32_t type, bool mouseUp, uint32_t)
+{
+    auto *data = static_cast<FilterData *>(opaque);
+    if (!data || !event || type != MOUSE_LEFT || !mouseUp)
+        return;
+
+    const int button = hitTestButton(data, event->x, event->y);
+    if (button == 0)
+        queueCommand(data, PlayerCommand::Previous);
+    else if (button == 1)
+        queueCommand(data, PlayerCommand::Toggle);
+    else if (button == 2)
+        queueCommand(data, PlayerCommand::Next);
+}
+
+void filterMouseMove(void *opaque, const obs_mouse_event *event, bool mouseLeave)
+{
+    auto *data = static_cast<FilterData *>(opaque);
+    if (!data)
+        return;
+
+    const int button = mouseLeave || !event ? -1 : hitTestButton(data, event->x, event->y);
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(data->mutex);
+        if (data->hoveredButton != button) {
+            data->hoveredButton = button;
+            changed = true;
+        }
+    }
+    if (changed)
+        redrawForHover(data);
+}
+
+void filterMediaPlayPause(void *opaque, bool pause)
+{
+    auto *data = static_cast<FilterData *>(opaque);
+    if (data)
+        queueCommand(data, pause ? PlayerCommand::Pause : PlayerCommand::Play);
+}
+
+void filterMediaNext(void *opaque)
+{
+    if (auto *data = static_cast<FilterData *>(opaque))
+        queueCommand(data, PlayerCommand::Next);
+}
+
+void filterMediaPrevious(void *opaque)
+{
+    if (auto *data = static_cast<FilterData *>(opaque))
+        queueCommand(data, PlayerCommand::Previous);
+}
+
+const char *filterName(void *)
+{
+    return obs_module_text("YandexMusicGlass.Name");
+}
+
+obs_source_info makeFilterInfo()
+{
+    obs_source_info info{};
+    info.id = "yandex_music_glass_player";
+    info.type = OBS_SOURCE_TYPE_FILTER;
+    info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_INTERACTION;
+    info.get_name = filterName;
+    info.create = filterCreate;
+    info.destroy = filterDestroy;
+    info.update = filterUpdate;
+    info.get_defaults = filterDefaults;
+    info.get_properties = filterProperties;
+    info.video_tick = filterTick;
+    info.video_render = filterRender;
+    info.mouse_click = filterMouseClick;
+    info.mouse_move = filterMouseMove;
+    info.media_play_pause = filterMediaPlayPause;
+    info.media_next = filterMediaNext;
+    info.media_previous = filterMediaPrevious;
+    return info;
+}
+
+obs_source_info g_filterInfo = makeFilterInfo();
+
+} // namespace
+
+void registerPlayerFilter()
+{
+    char *effectPath = obs_module_file("effects/yandex_music_glass.effect");
+    if (!effectPath) {
+        blog(LOG_ERROR, "[YandexMusicGlass] Could not locate player effect.");
+        return;
+    }
+
+    const char *errors = nullptr;
+    obs_enter_graphics();
+    g_effect = gs_effect_create_from_file(effectPath, &errors);
+    obs_leave_graphics();
+
+    if (!g_effect) {
+        blog(LOG_ERROR, "[YandexMusicGlass] Effect compilation failed: %s",
+             errors ? errors : "unknown shader error");
+    }
+    bfree(effectPath);
+
+    obs_register_source(&g_filterInfo);
+}
+
+void unloadPlayerFilter()
+{
+    obs_enter_graphics();
+    if (g_effect)
+        gs_effect_destroy(g_effect);
+    g_effect = nullptr;
+    obs_leave_graphics();
+}
+
+} // namespace ymgp
