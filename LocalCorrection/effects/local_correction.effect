@@ -1,0 +1,76 @@
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d mask0;
+uniform texture2d mask1;
+uniform texture2d mask2;
+uniform texture2d mask3;
+uniform texture2d mask4;
+uniform texture2d mask5;
+uniform texture2d mask6;
+uniform texture2d mask7;
+uniform float4 adj0a; uniform float4 adj0b; uniform float4 adj0c;
+uniform float4 adj1a; uniform float4 adj1b; uniform float4 adj1c;
+uniform float4 adj2a; uniform float4 adj2b; uniform float4 adj2c;
+uniform float4 adj3a; uniform float4 adj3b; uniform float4 adj3c;
+uniform float4 adj4a; uniform float4 adj4b; uniform float4 adj4c;
+uniform float4 adj5a; uniform float4 adj5b; uniform float4 adj5c;
+uniform float4 adj6a; uniform float4 adj6b; uniform float4 adj6c;
+uniform float4 adj7a; uniform float4 adj7b; uniform float4 adj7c;
+
+sampler_state imageSampler { Filter = Linear; AddressU = Clamp; AddressV = Clamp; };
+sampler_state maskSampler { Filter = Linear; AddressU = Clamp; AddressV = Clamp; };
+
+struct VertData {
+    float4 pos : POSITION;
+    float2 uv : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in) {
+    VertData o;
+    o.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    o.uv = v_in.uv;
+    return o;
+}
+
+float3 adjustColor(float3 color, float4 a, float4 b, float4 c) {
+    color += a.x;
+    color = (color - 0.5) * (1.0 + a.y) + 0.5;
+    float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
+    color = lerp(float3(luma, luma, luma), color, 1.0 + a.z);
+    color.r += b.x * 0.08;
+    color.b -= b.x * 0.08;
+    color *= exp2(b.z);
+    float gammaValue = max(0.25, 1.0 + b.w);
+    color = pow(max(color, 0.0), 1.0 / gammaValue);
+    float angle = b.y * 3.14159265;
+    float3 axis = normalize(float3(1.0, 1.0, 1.0));
+    float cs = cos(angle), sn = sin(angle);
+    color = color * cs + cross(axis, color) * sn + axis * dot(axis, color) * (1.0 - cs);
+    color *= c.xyz;
+    return saturate(color);
+}
+float3 applyMask(float3 base, float mask, float4 a, float4 b, float4 c) {
+    float strength = saturate(mask * a.w);
+    if (strength <= 0.0001)
+        return base;
+    return lerp(base, adjustColor(base, a, b, c), strength);
+}
+float4 PSDraw(VertData v_in) : TARGET {
+    float4 src = image.Sample(imageSampler, v_in.uv);
+    float3 col = src.rgb;
+    col = applyMask(col, mask0.Sample(maskSampler, v_in.uv).r, adj0a, adj0b, adj0c);
+    col = applyMask(col, mask1.Sample(maskSampler, v_in.uv).r, adj1a, adj1b, adj1c);
+    col = applyMask(col, mask2.Sample(maskSampler, v_in.uv).r, adj2a, adj2b, adj2c);
+    col = applyMask(col, mask3.Sample(maskSampler, v_in.uv).r, adj3a, adj3b, adj3c);
+    col = applyMask(col, mask4.Sample(maskSampler, v_in.uv).r, adj4a, adj4b, adj4c);
+    col = applyMask(col, mask5.Sample(maskSampler, v_in.uv).r, adj5a, adj5b, adj5c);
+    col = applyMask(col, mask6.Sample(maskSampler, v_in.uv).r, adj6a, adj6b, adj6c);
+    col = applyMask(col, mask7.Sample(maskSampler, v_in.uv).r, adj7a, adj7b, adj7c);
+    return float4(col, src.a);
+}
+technique Draw {
+    pass {
+        vertex_shader = VSDefault(v_in);
+        pixel_shader = PSDraw(v_in);
+    }
+}
