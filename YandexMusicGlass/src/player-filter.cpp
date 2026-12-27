@@ -35,6 +35,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <utility>
 #include <unordered_set>
 
 namespace ymgp {
@@ -315,16 +316,6 @@ std::string lowerAscii(std::string value)
     std::transform(value.begin(), value.end(), value.begin(),
         [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return value;
-}
-
-bool isBrowserApp(const std::string &id)
-{
-    const std::string lower = lowerAscii(id);
-    return lower.find("chrome") != std::string::npos ||
-           lower.find("msedge") != std::string::npos ||
-           lower.find("firefox") != std::string::npos ||
-           lower.find("opera") != std::string::npos ||
-           lower.find("yandex") != std::string::npos;
 }
 
 std::string sessionDisplayName(const std::string &id)
