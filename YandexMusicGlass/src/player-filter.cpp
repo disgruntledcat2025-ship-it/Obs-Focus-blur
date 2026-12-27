@@ -103,6 +103,8 @@ struct FilterData {
 
     gs_texture_t *widgetTexture = nullptr;
     uint64_t uploadedRevision = 0;
+    // -1 means the texture currently contains unmodified alpha for backdrop mode.
+    float uploadedOpacity = -1.0f;
     float opacity = 0.0f;
 };
 
@@ -1029,11 +1031,36 @@ void filterRender(void *opaque, gs_effect_t *)
         return;
     }
 
-    if (revision != data->uploadedRevision) {
-        const QImage rgba = overlay.convertToFormat(QImage::Format_RGBA8888);
+    const float currentOpacity = std::clamp(data->opacity, 0.0f, 1.0f);
+    const bool standaloneModeChanged = useBackdrop
+        ? data->uploadedOpacity >= 0.0f
+        : data->uploadedOpacity < 0.0f;
+    const bool standaloneOpacityChanged = !useBackdrop &&
+        (data->uploadedOpacity < 0.0f ||
+         std::abs(currentOpacity - data->uploadedOpacity) >= 0.02f);
+
+    if (revision != data->uploadedRevision ||
+        standaloneModeChanged || standaloneOpacityChanged) {
+        QImage rgba = overlay.convertToFormat(QImage::Format_RGBA8888);
+
+        // The backdrop shader receives opacity as a uniform. In standalone
+        // mode, fold the same fade value into the card alpha so the default
+        // OBS base effect produces an equally smooth fade.
+        if (!useBackdrop && currentOpacity < 0.999f) {
+            for (int y = 0; y < rgba.height(); ++y) {
+                uchar *row = rgba.scanLine(y);
+                for (int x = 0; x < rgba.width(); ++x) {
+                    const int alphaIndex = x * 4 + 3;
+                    row[alphaIndex] = static_cast<uchar>(
+                        std::lround(static_cast<float>(row[alphaIndex]) * currentOpacity));
+                }
+            }
+        }
+
         gs_texture_set_image(data->widgetTexture, rgba.constBits(),
             static_cast<uint32_t>(rgba.bytesPerLine()), false);
         data->uploadedRevision = revision;
+        data->uploadedOpacity = useBackdrop ? -1.0f : currentOpacity;
     }
 
     const double cardWidth = static_cast<double>(frameWidth) * widthPercent / 100.0;
