@@ -1,5 +1,5 @@
 #define MyAppName "Yandex Music Glass Player"
-#define MyAppVersion "0.3.3"
+#define MyAppVersion "0.3.4"
 #define MyAppPublisher "Nikita"
 
 [Setup]
@@ -7,7 +7,7 @@ AppId=YandexMusicGlass.OBSStudio.Plugin
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-VersionInfoVersion=0.3.3.0
+VersionInfoVersion=0.3.4.0
 VersionInfoProductName=Yandex Music Glass Player for OBS
 VersionInfoDescription=Apple-style Liquid Glass Yandex Music player with live audio waveform for OBS Studio
 DefaultDirName={autopf}\obs-studio
