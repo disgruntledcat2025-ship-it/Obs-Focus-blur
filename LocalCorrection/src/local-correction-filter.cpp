@@ -32,17 +32,12 @@ QPainterPath buildRegionPath(const Region &region) {
         if (!contour.closed || contour.anchors.size() < 3)
             continue;
         QPainterPath part = buildContourPath(contour, size);
-        if (contour.subtract && hasPositive) {
-            combined = combined.subtracted(part);
+        if (contour.subtract) {
+            if (hasPositive) combined = combined.subtracted(part);
         } else {
             combined = hasPositive ? combined.united(part) : part;
             hasPositive = true;
         }
-    }
-    if (region.inverted) {
-        QPainterPath full;
-        full.addRect(QRectF(0, 0, MaskWidth, MaskHeight));
-        combined = full.subtracted(combined);
     }
     return combined;
 }
@@ -99,17 +94,51 @@ void blurMask(QImage &image, int radius) {
 QImage makeMask(const Region &region) {
     QImage image(MaskWidth, MaskHeight, QImage::Format_RGBA8888);
     image.fill(Qt::transparent);
-    QPainterPath path = buildRegionPath(region);
+
+    if (!region.rasterMask.isNull()) {
+        const QImage gray = region.rasterMask.scaled(MaskWidth, MaskHeight,
+            Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_Grayscale8);
+        for (int y = 0; y < MaskHeight; ++y) {
+            auto *dst = image.scanLine(y);
+            const auto *src = gray.constScanLine(y);
+            for (int x = 0; x < MaskWidth; ++x) {
+                dst[x * 4 + 0] = 255;
+                dst[x * 4 + 1] = 255;
+                dst[x * 4 + 2] = 255;
+                dst[x * 4 + 3] = src[x];
+            }
+        }
+    }
+
+    const QPainterPath path = buildRegionPath(region);
     if (!path.isEmpty()) {
-        QPainter painter(&image);
+        QImage contour(MaskWidth, MaskHeight, QImage::Format_RGBA8888);
+        contour.fill(Qt::transparent);
+        QPainter painter(&contour);
         painter.setRenderHint(QPainter::Antialiasing, true);
         painter.setPen(Qt::NoPen);
         painter.setBrush(Qt::white);
         painter.drawPath(path);
         painter.end();
+        for (int y = 0; y < MaskHeight; ++y) {
+            auto *dst = image.scanLine(y);
+            const auto *src = contour.constScanLine(y);
+            for (int x = 0; x < MaskWidth; ++x) {
+                const uchar a = std::max(dst[x * 4 + 3], src[x * 4 + 3]);
+                dst[x * 4 + 0] = 255;
+                dst[x * 4 + 1] = 255;
+                dst[x * 4 + 2] = 255;
+                dst[x * 4 + 3] = a;
+            }
+        }
     }
+
     if (region.inverted) {
-        // Inversion is already represented by the path; keep this branch intentionally empty.
+        for (int y = 0; y < MaskHeight; ++y) {
+            auto *line = image.scanLine(y);
+            for (int x = 0; x < MaskWidth; ++x)
+                line[x * 4 + 3] = uchar(255 - line[x * 4 + 3]);
+        }
     }
     blurMask(image, int(std::round(region.feather * 0.55)));
     return image;
