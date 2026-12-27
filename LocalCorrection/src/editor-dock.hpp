@@ -3,6 +3,8 @@
 #include <QWidget>
 #include <QRectF>
 #include <QVector>
+#include <QHash>
+#include <QStringList>
 #include <functional>
 
 class QComboBox;
@@ -59,6 +61,8 @@ private:
     void moveRegion(int direction);
     void addContour();
     void updateSelectedCorrection(const std::function<void(Correction &)> &fn);
+    void commitHistory();
+    void applyHistory(bool undo);
 
     QComboBox *targetCombo_ = nullptr;
     QListWidget *regionList_ = nullptr;
@@ -81,6 +85,10 @@ private:
     QSlider *sharpness_ = nullptr;
     QTimer *refreshTimer_ = nullptr;
     QTimer *saveTimer_ = nullptr;
+    QTimer *historyTimer_ = nullptr;
+    QHash<QString, QStringList> undoHistory_;
+    QHash<QString, QStringList> redoHistory_;
+    QHash<QString, QString> historyCurrent_;
     QVector<FilterStatePtr> states_;
     FilterStatePtr currentState_;
     int selectedRegion_ = -1;
