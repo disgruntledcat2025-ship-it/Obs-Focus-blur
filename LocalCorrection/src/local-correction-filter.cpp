@@ -24,23 +24,6 @@ struct FilterInstance {
     uint64_t maskRevision = 0;
 };
 
-QPainterPath buildRegionPath(const Region &region) {
-    QPainterPath combined;
-    bool hasPositive = false;
-    const QSizeF size(MaskWidth, MaskHeight);
-    for (const auto &contour : region.contours) {
-        if (!contour.closed || contour.anchors.size() < 3)
-            continue;
-        QPainterPath part = buildContourPath(contour, size);
-        if (contour.subtract) {
-            if (hasPositive) combined = combined.subtracted(part);
-        } else {
-            combined = hasPositive ? combined.united(part) : part;
-            hasPositive = true;
-        }
-    }
-    return combined;
-}
 
 void blurMask(QImage &image, int radius) {
     radius = std::clamp(radius, 0, 32);
@@ -102,7 +85,7 @@ QImage makeMask(const Region &region) {
             auto *dst = image.scanLine(y);
             const auto *src = gray.constScanLine(y);
             for (int x = 0; x < MaskWidth; ++x) {
-                dst[x * 0 + 0] = 255;
+                dst[x * 4 + 0] = 255;
                 dst[x * 4 + 1] = 255;
                 dst[x * 4 + 2] = 255;
                 dst[x * 4 + 3] = src[x];
