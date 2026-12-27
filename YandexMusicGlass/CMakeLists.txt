@@ -16,6 +16,8 @@ target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE
   Qt6::Core
   Qt6::Gui
   windowsapp
+  ole32
+  uuid
 )
 
 target_compile_features(${CMAKE_PROJECT_NAME} PRIVATE cxx_std_20)
@@ -24,6 +26,7 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE WIN32_LEAN_AND_MEAN NOM
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
   src/plugin-main.cpp
   src/player-filter.cpp
+  src/audio-meter.cpp
 )
 
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE src)
