@@ -1,0 +1,18 @@
+{
+  "dependencies": {
+    "obs-studio": {
+      "version": "33.0.3",
+      "baseUrl": "https://github.com/obsproject/obs-studio/archive/refs/tags",
+      "label": "OBS sources",
+      "hashes": {
+        "windows-x64": "TO_BE_RESOLVED_BY_BUILD"
+      }
+    }
+  },
+  "name": "local-correction",
+  "displayName": "Local Correction for OBS",
+  "version": "0.1.0",
+  "author": "Nikita",
+  "website": "https://github.com/disgruntledcat2025-ship-it/Obs-Focus-blur",
+  "email": ""
+}
