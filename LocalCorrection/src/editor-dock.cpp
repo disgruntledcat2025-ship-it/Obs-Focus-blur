@@ -15,6 +15,8 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QFrame>
+#include <QGridLayout>
+#include <QLineF>
 #include <QSignalBlocker>
 #include <QUuid>
 #include <algorithm>
@@ -29,23 +31,23 @@ QSlider *makeSlider(QWidget *parent, int min, int max, int value) {
     s->setTracking(true);
     return s;
 }
-QWidget *sliderRow(const QString &title, QSlider *slider, QLabel **valueLabel, QWidget *parent) {
+QWidget *sliderRow(const QString &title, QSlider *slider, QWidget *parent) {
     auto *row = new QWidget(parent);
     auto *layout = new QVBoxLayout(row);
     layout->setContentsMargins(0, 2, 0, 2);
     auto *head = new QHBoxLayout();
     head->addWidget(new QLabel(title, row));
     head->addStretch();
-    *valueLabel = new QLabel(row);
-    (*valueLabel)->setMinimumWidth(44);
-    (*valueLabel)->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    head->addWidget(*valueLabel);
+    auto *valueLabel = new QLabel(row);
+    valueLabel->setMinimumWidth(44);
+    valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    head->addWidget(valueLabel);
     layout->addLayout(head);
     layout->addWidget(slider);
     QObject::connect(slider, &QSlider::valueChanged, row, [valueLabel](int v) {
-        (*valueLabel)->setText(QString::number(v));
+        valueLabel->setText(QString::number(v));
     });
-    (*valueLabel)->setText(QString::number(slider->value()));
+    valueLabel->setText(QString::number(slider->value()));
     return row;
 }
 QColor regionColor(int i) {
@@ -178,6 +180,7 @@ void RegionCanvas::mousePressEvent(QMouseEvent *event) {
     if (!state_ || event->button() != Qt::LeftButton || regionIndex_ < 0)
         return;
     const QPointF n = toNormalized(event->position());
+    {
     std::lock_guard<std::mutex> lock(state_->mutex);
     if (regionIndex_ >= state_->regions.size())
         return;
@@ -215,6 +218,7 @@ void RegionCanvas::mousePressEvent(QMouseEvent *event) {
         a.outHandle = n;
     }
     ++state_->revision;
+    }
     update();
     if (onChanged) onChanged();
 }
@@ -317,20 +321,19 @@ EditorDock::EditorDock(QWidget *parent) : QWidget(parent) {
     auto *scrollContents = new QWidget(side);
     auto *form = new QVBoxLayout(scrollContents);
     form->setContentsMargins(0, 0, 0, 0);
-    QLabel *v = nullptr;
-    feather_ = makeSlider(scrollContents, 0, 48, 8); form->addWidget(sliderRow("Растушёвка", feather_, &v, scrollContents));
-    opacity_ = makeSlider(scrollContents, 0, 100, 100); form->addWidget(sliderRow("Сила эффекта", opacity_, &v, scrollContents));
-    brightness_ = makeSlider(scrollContents, -100, 100, 0); form->addWidget(sliderRow("Яркость", brightness_, &v, scrollContents));
-    contrast_ = makeSlider(scrollContents, -100, 100, 0); form->addWidget(sliderRow("Контраст", contrast_, &v, scrollContents));
-    saturation_ = makeSlider(scrollContents, -100, 100, 0); form->addWidget(sliderRow("Насыщенность", saturation_, &v, scrollContents));
-    temperature_ = makeSlider(scrollContents, -100, 100, 0); form->addWidget(sliderRow("Температура", temperature_, &v, scrollContents));
-    hue_ = makeSlider(scrollContents, -180, 180, 0); form->addWidget(sliderRow("Оттенок", hue_, &v, scrollContents));
-    exposure_ = makeSlider(scrollContents, -100, 100, 0); form->addWidget(sliderRow("Экспозиция", exposure_, &v, scrollContents));
-    gamma_ = makeSlider(scrollContents, -100, 100, 0); form->addWidget(sliderRow("Гамма", gamma_, &v, scrollContents));
-    red_ = makeSlider(scrollContents, 0, 200, 100); form->addWidget(sliderRow("Красный", red_, &v, scrollContents));
-    green_ = makeSlider(scrollContents, 0, 200, 100); form->addWidget(sliderRow("Зелёный", green_, &v, scrollContents));
-    blue_ = makeSlider(scrollContents, 0, 200, 100); form->addWidget(sliderRow("Синий", blue_, &v, scrollContents));
-    sharpness_ = makeSlider(scrollContents, 0, 100, 0); form->addWidget(sliderRow("Резкость", sharpness_, &v, scrollContents));
+    feather_ = makeSlider(scrollContents, 0, 48, 8); form->addWidget(sliderRow("Растушёвка", feather_, scrollContents));
+    opacity_ = makeSlider(scrollContents, 0, 100, 100); form->addWidget(sliderRow("Сила эффекта", opacity_, scrollContents));
+    brightness_ = makeSlider(scrollContents, -100, 100, 0); form->addWidget(sliderRow("Яркость", brightness_, scrollContents));
+    contrast_ = makeSlider(scrollContents, -100, 100, 0); form->addWidget(sliderRow("Контраст", contrast_, scrollContents));
+    saturation_ = makeSlider(scrollContents, -100, 100, 0); form->addWidget(sliderRow("Насыщенность", saturation_, scrollContents));
+    temperature_ = makeSlider(scrollContents, -100, 100, 0); form->addWidget(sliderRow("Температура", temperature_, scrollContents));
+    hue_ = makeSlider(scrollContents, -180, 180, 0); form->addWidget(sliderRow("Оттенок", hue_, scrollContents));
+    exposure_ = makeSlider(scrollContents, -100, 100, 0); form->addWidget(sliderRow("Экспозиция", exposure_, scrollContents));
+    gamma_ = makeSlider(scrollContents, -100, 100, 0); form->addWidget(sliderRow("Гамма", gamma_, scrollContents));
+    red_ = makeSlider(scrollContents, 0, 200, 100); form->addWidget(sliderRow("Красный", red_, scrollContents));
+    green_ = makeSlider(scrollContents, 0, 200, 100); form->addWidget(sliderRow("Зелёный", green_, scrollContents));
+    blue_ = makeSlider(scrollContents, 0, 200, 100); form->addWidget(sliderRow("Синий", blue_, scrollContents));
+    sharpness_ = makeSlider(scrollContents, 0, 100, 0); form->addWidget(sliderRow("Резкость", sharpness_, scrollContents));
     auto *scroll = new QScrollArea(side);
     scroll->setWidgetResizable(true);
     scroll->setWidget(scrollContents);
@@ -355,17 +358,36 @@ EditorDock::EditorDock(QWidget *parent) : QWidget(parent) {
         canvas_->setRegionIndex(row);
         refreshControls();
     });
+    connect(regionList_, &QListWidget::itemChanged, this, [this](QListWidgetItem *item) {
+        if (updatingUi_ || !currentState_ || !item) return;
+        const int row = regionList_->row(item);
+        {
+            std::lock_guard<std::mutex> lock(currentState_->mutex);
+            if (row < 0 || row >= currentState_->regions.size()) return;
+            currentState_->regions[row].name = item->text().mid(2).trimmed();
+            ++currentState_->revision;
+        }
+        markChanged();
+    });
     connect(enabled_, &QCheckBox::toggled, this, [this](bool v) {
         if (updatingUi_ || !currentState_) return;
         std::lock_guard<std::mutex> lock(currentState_->mutex);
-        if (auto *r = selectedRegionLocked(*currentState_)) r->enabled = v;
-        ++currentState_->revision; markChanged();
+        {
+            std::lock_guard<std::mutex> lock(currentState_->mutex);
+            if (auto *r = selectedRegionLocked(*currentState_)) r->enabled = v;
+            ++currentState_->revision;
+        }
+        markChanged();
     });
     connect(invert_, &QCheckBox::toggled, this, [this](bool v) {
         if (updatingUi_ || !currentState_) return;
         std::lock_guard<std::mutex> lock(currentState_->mutex);
-        if (auto *r = selectedRegionLocked(*currentState_)) r->inverted = v;
-        ++currentState_->revision; markChanged();
+        {
+            std::lock_guard<std::mutex> lock(currentState_->mutex);
+            if (auto *r = selectedRegionLocked(*currentState_)) r->inverted = v;
+            ++currentState_->revision;
+        }
+        markChanged();
     });
     auto bindInt = [this](QSlider *slider, std::function<void(Region &, int)> fn) {
         connect(slider, &QSlider::valueChanged, this, [this, fn](int value) {
@@ -445,8 +467,10 @@ void EditorDock::refreshRegionList() {
     if (!currentState_) return;
     QVector<Region> regions;
     { std::lock_guard<std::mutex> lock(currentState_->mutex); regions = currentState_->regions; }
-    for (const auto &r : regions)
-        regionList_->addItem((r.enabled ? "● " : "○ ") + r.name);
+    for (const auto &r : regions) {
+        auto *item = new QListWidgetItem((r.enabled ? "● " : "○ ") + r.name, regionList_);
+        item->setFlags(item->flags() | Qt::ItemIsEditable);
+    }
     if (selectedRegion_ >= regions.size()) selectedRegion_ = regions.size() - 1;
     regionList_->setCurrentRow(selectedRegion_);
     canvas_->setRegionIndex(selectedRegion_);
