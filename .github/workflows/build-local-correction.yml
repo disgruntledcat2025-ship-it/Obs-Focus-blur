@@ -78,8 +78,28 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          Compress-Archive -Path '.\LocalCorrection\package\*' -DestinationPath '.\LocalCorrection-OBS-Windows-x64.zip' -CompressionLevel Optimal
-          if ((Get-Item '.\LocalCorrection-OBS-Windows-x64.zip').Length -lt 100000) {
+          $prefix = Join-Path $PWD 'LocalCorrection\package'
+          $bundleRoot = Join-Path $PWD 'LocalCorrection\dist\local-correction'
+          New-Item -ItemType Directory -Force -Path $bundleRoot | Out-Null
+          $dll = Get-ChildItem -LiteralPath $prefix -Filter 'local-correction.dll' -Recurse -File | Select-Object -First 1
+          if (-not $dll) { throw 'The compiled module DLL is missing from the install tree.' }
+          Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $bundleRoot 'local-correction.dll') -Force
+          $dataSource = Join-Path $prefix 'local-correction\data'
+          if (-not (Test-Path -LiteralPath $dataSource -PathType Container)) {
+            throw 'The plugin data folder is missing from the install tree.'
+          }
+          Copy-Item -LiteralPath $dataSource -Destination (Join-Path $bundleRoot 'data') -Recurse -Force
+          $bundleDll = Join-Path $bundleRoot 'local-correction.dll'
+          $bundleEffect = Join-Path $bundleRoot 'data\effects\local_correction.effect'
+          $bundleLocale = Join-Path $bundleRoot 'data\locale\ru-RU.ini'
+          foreach ($required in @($bundleDll, $bundleEffect, $bundleLocale)) {
+            if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+              throw "Modern OBS bundle is missing required file: $required"
+            }
+          }
+          $archive = Join-Path $PWD 'LocalCorrection-OBS-Windows-x64.zip'
+          Compress-Archive -Path (Join-Path $PWD 'LocalCorrection\dist\local-correction') -DestinationPath $archive -CompressionLevel Optimal
+          if ((Get-Item -LiteralPath $archive).Length -lt 50000) {
             throw 'Package output is unexpectedly small.'
           }
 
