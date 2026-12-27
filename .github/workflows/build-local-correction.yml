@@ -36,7 +36,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Copy-Item '.\_obs-plugintemplate\cmake' '.\LocalCorrection\cmake' -Recurse -Force
-          $obsVersion = '33.0.3'
+          $obsVersion = '32.0.4'
           $obsZip = Join-Path $PWD "obs-studio-$obsVersion.zip"
           Invoke-WebRequest -Uri "https://github.com/obsproject/obs-studio/archive/refs/tags/$obsVersion.zip" -OutFile $obsZip
           $hash = (Get-FileHash -LiteralPath $obsZip -Algorithm SHA256).Hash.ToLowerInvariant()
