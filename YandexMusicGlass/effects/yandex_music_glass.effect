@@ -33,15 +33,27 @@ VertData VSDefault(VertData v_in)
     return o;
 }
 
+float roundedCardMask(float2 local)
+{
+    // Evaluate the rounded rectangle in source pixels so horizontal and
+    // vertical corner radii stay circular after the 1200x820 card is scaled.
+    float2 point = local * float2(1200.0, 820.0) - float2(600.0, 410.0);
+    float radius = 72.0;
+    float2 halfSize = float2(576.0, 386.0);
+    float2 q = abs(point) - (halfSize - radius);
+    float distanceToEdge = length(max(q, 0.0)) +
+                           min(max(q.x, q.y), 0.0) - radius;
+    // Smooth the alpha over roughly 2 source pixels to avoid jagged cut-outs
+    // when OBS scales the compact widget down in the scene.
+    return 1.0 - smoothstep(-1.25, 1.25, distanceToEdge);
+}
+
 float roundedMask(float2 uv)
 {
     float2 local = (uv - playerRect.xy) / max(playerRect.zw, float2(0.0001, 0.0001));
     if (local.x < 0.0 || local.y < 0.0 || local.x > 1.0 || local.y > 1.0)
         return 0.0;
-
-    float2 q = abs(local - float2(0.5, 0.5)) - float2(0.435, 0.345);
-    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.065;
-    return 1.0 - smoothstep(-0.006, 0.006, d);
+    return roundedCardMask(local);
 }
 
 float AudioWave(float2 local)
@@ -51,7 +63,7 @@ float AudioWave(float2 local)
     const float bars = 56.0;
 
     if (local.x < left || local.x > (left + width) ||
-        local.y < 0.385 || local.y > 0.595)
+        local.y < 0.419 || local.y > 0.629)
         return 0.0;
 
     float scaled = ((local.x - left) / width) * bars;
@@ -65,7 +77,7 @@ float AudioWave(float2 local)
         sin(index * 2.20 + wavePhase * 0.82) * 0.15);
 
     float height = 0.0035 + energy * (0.012 + shape * 0.074);
-    float center = 0.488 + sin(index * 0.19 + wavePhase * 0.55) * 0.0035 * energy;
+    float center = 0.522 + sin(index * 0.19 + wavePhase * 0.55) * 0.0035 * energy;
     float vertical = abs(local.y - center);
     float horizontalMask = 1.0 - smoothstep(0.185, 0.275, abs(slot - 0.5));
     float verticalMask = 1.0 - smoothstep(height, height + 0.0045, vertical);
@@ -125,11 +137,15 @@ float4 PSStandalone(VertData v_in) : TARGET
     if (local.x < 0.0 || local.y < 0.0 || local.x > 1.0 || local.y > 1.0 || opacity <= 0.0001)
         return float4(0.0, 0.0, 0.0, 0.0);
 
+    float cardMask = roundedCardMask(local);
+    if (cardMask <= 0.0001)
+        return float4(0.0, 0.0, 0.0, 0.0);
+
     float4 ui = widget.Sample(widgetSampler, local);
     float wave = AudioWave(local);
     ui.rgb = lerp(ui.rgb, AudioWaveColor(), wave * 0.98);
     ui.a = max(ui.a, wave * 0.92);
-    return float4(ui.rgb, ui.a * saturate(opacity));
+    return float4(ui.rgb, ui.a * cardMask * saturate(opacity));
 }
 
 technique DrawStandalone
