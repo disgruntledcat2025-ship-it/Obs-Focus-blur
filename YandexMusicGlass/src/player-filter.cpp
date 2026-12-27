@@ -578,7 +578,7 @@ void mediaWorker(FilterData *data)
         }
 
         std::unique_lock<std::mutex> lock(data->mutex);
-        data->wake.wait_for(lock, 250ms, [data] {
+        data->wake.wait_for(lock, 500ms, [data] {
             return data->stopping.load() || !data->commands.empty();
         });
     }
