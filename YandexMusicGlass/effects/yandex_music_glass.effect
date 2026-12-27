@@ -5,7 +5,6 @@ uniform float4 playerRect;
 uniform float2 inverseFrameSize;
 uniform float blurPixels;
 uniform float opacity;
-uniform texture2d waveform;
 
 sampler_state imageSampler {
     Filter = Linear;
@@ -14,12 +13,6 @@ sampler_state imageSampler {
 };
 
 sampler_state widgetSampler {
-    Filter = Linear;
-    AddressU = Clamp;
-    AddressV = Clamp;
-};
-
-sampler_state waveformSampler {
     Filter = Linear;
     AddressU = Clamp;
     AddressV = Clamp;
@@ -42,9 +35,9 @@ float roundedCardMask(float2 local)
 {
     // Evaluate the rounded rectangle in source pixels so horizontal and
     // vertical corner radii stay circular after the 1200x820 card is scaled.
-    float2 point = local * float2(1200.0, 820.0) - float2(600.0, 410.0);
-    float radius = 72.0;
-    float2 halfSize = float2(576.0, 386.0);
+    float2 point = local * float2(2400.0, 1640.0) - float2(1200.0, 820.0);
+    float radius = 144.0;
+    float2 halfSize = float2(1152.0, 772.0);
     float2 q = abs(point) - (halfSize - radius);
     float distanceToEdge = length(max(q, 0.0)) +
                            min(max(q.x, q.y), 0.0) - radius;
@@ -84,12 +77,6 @@ float4 PSDraw(VertData v_in) : TARGET
     float2 local = (uv - playerRect.xy) / max(playerRect.zw, float2(0.0001, 0.0001));
     float4 ui = widget.Sample(widgetSampler, local);
     float3 result = lerp(glass, ui.rgb, saturate(ui.a));
-    float2 waveUV = float2(
-        (local.x - 0.065) / 0.87,
-        (local.y - (380.0 / 820.0)) / (116.0 / 820.0));
-    float4 wave = waveform.Sample(waveformSampler, waveUV);
-    result = lerp(result, wave.rgb, saturate(wave.a));
-
     // This is a transparent overlay source. Only the rounded card is composited;
     // the background scene itself remains a separate source, including its audio.
     return float4(result, cardMask * saturate(opacity));
@@ -116,12 +103,6 @@ float4 PSStandalone(VertData v_in) : TARGET
         return float4(0.0, 0.0, 0.0, 0.0);
 
     float4 ui = widget.Sample(widgetSampler, local);
-    float2 waveUV = float2(
-        (local.x - 0.065) / 0.87,
-        (local.y - (380.0 / 820.0)) / (116.0 / 820.0));
-    float4 wave = waveform.Sample(waveformSampler, waveUV);
-    ui.rgb = lerp(ui.rgb, wave.rgb, saturate(wave.a));
-    ui.a = max(ui.a, wave.a);
     return float4(ui.rgb, ui.a * cardMask * saturate(opacity));
 }
 
