@@ -1,0 +1,569 @@
+#include "editor-dock.hpp"
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QListWidget>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSlider>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <QFrame>
+#include <QSignalBlocker>
+#include <QUuid>
+#include <algorithm>
+#include <cmath>
+
+namespace lc {
+namespace {
+QSlider *makeSlider(QWidget *parent, int min, int max, int value) {
+    auto *s = new QSlider(Qt::Horizontal, parent);
+    s->setRange(min, max);
+    s->setValue(value);
+    s->setTracking(true);
+    return s;
+}
+QWidget *sliderRow(const QString &title, QSlider *slider, QLabel **valueLabel, QWidget *parent) {
+    auto *row = new QWidget(parent);
+    auto *layout = new QVBoxLayout(row);
+    layout->setContentsMargins(0, 2, 0, 2);
+    auto *head = new QHBoxLayout();
+    head->addWidget(new QLabel(title, row));
+    head->addStretch();
+    *valueLabel = new QLabel(row);
+    (*valueLabel)->setMinimumWidth(44);
+    (*valueLabel)->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    head->addWidget(*valueLabel);
+    layout->addLayout(head);
+    layout->addWidget(slider);
+    QObject::connect(slider, &QSlider::valueChanged, row, [valueLabel](int v) {
+        (*valueLabel)->setText(QString::number(v));
+    });
+    (*valueLabel)->setText(QString::number(slider->value()));
+    return row;
+}
+QColor regionColor(int i) {
+    static const QColor colors[] = {QColor(77, 190, 255), QColor(255, 168, 77),
+        QColor(113, 226, 158), QColor(218, 143, 255), QColor(255, 116, 137),
+        QColor(255, 219, 92), QColor(93, 225, 224), QColor(190, 202, 218)};
+    return colors[i % (sizeof(colors) / sizeof(colors[0]))];
+}
+QPainterPath regionPath(const Region &r, const QRectF &bounds) {
+    QPainterPath combined;
+    bool hasPositive = false;
+    for (const auto &contour : r.contours) {
+        if (!contour.closed || contour.anchors.size() < 3)
+            continue;
+        QPainterPath part = buildContourPath(contour, QSizeF(bounds.width(), bounds.height()));
+        QTransform t;
+        t.translate(bounds.left(), bounds.top());
+        part = t.map(part);
+        if (contour.subtract && hasPositive)
+            combined = combined.subtracted(part);
+        else {
+            combined = hasPositive ? combined.united(part) : part;
+            hasPositive = true;
+        }
+    }
+    if (r.inverted) {
+        QPainterPath full;
+        full.addRect(bounds);
+        combined = full.subtracted(combined);
+    }
+    return combined;
+}
+}
+
+RegionCanvas::RegionCanvas(QWidget *parent) : QWidget(parent) {
+    setMinimumSize(480, 270);
+    setMouseTracking(true);
+    setFocusPolicy(Qt::StrongFocus);
+    setStyleSheet("background:#10151d;border:1px solid #333d4b;border-radius:6px;");
+}
+void RegionCanvas::setState(const FilterStatePtr &state) {
+    state_ = state;
+    update();
+}
+void RegionCanvas::setRegionIndex(int index) {
+    regionIndex_ = index;
+    update();
+}
+void RegionCanvas::setPenMode(bool enabled) {
+    penMode_ = enabled;
+    setCursor(enabled ? Qt::CrossCursor : Qt::ArrowCursor);
+}
+QRectF RegionCanvas::contentRect() const {
+    const double w = width(), h = height();
+    const double aspect = 16.0 / 9.0;
+    double cw = w, ch = w / aspect;
+    if (ch > h) { ch = h; cw = h * aspect; }
+    return QRectF((w - cw) / 2.0, (h - ch) / 2.0, cw, ch);
+}
+QPointF RegionCanvas::toNormalized(const QPointF &p) const {
+    const auto r = contentRect();
+    return QPointF(std::clamp((p.x() - r.left()) / r.width(), 0.0, 1.0),
+                   std::clamp((p.y() - r.top()) / r.height(), 0.0, 1.0));
+}
+QPointF RegionCanvas::fromNormalized(const QPointF &p) const {
+    const auto r = contentRect();
+    return QPointF(r.left() + p.x() * r.width(), r.top() + p.y() * r.height());
+}
+void RegionCanvas::paintEvent(QPaintEvent *) {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.fillRect(rect(), QColor(14, 18, 25));
+    const QRectF bounds = contentRect();
+    painter.fillRect(bounds, QColor(26, 33, 44));
+
+    QImage preview;
+    QVector<Region> regions;
+    if (state_) {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        preview = state_->preview;
+        regions = state_->regions;
+    }
+    if (!preview.isNull())
+        painter.drawImage(bounds, preview);
+    else {
+        QLinearGradient g(bounds.topLeft(), bounds.bottomRight());
+        g.setColorAt(0.0, QColor(43, 57, 76));
+        g.setColorAt(1.0, QColor(21, 29, 40));
+        painter.fillRect(bounds, g);
+        painter.setPen(QColor(192, 203, 218));
+        painter.drawText(bounds, Qt::AlignCenter, "Ожидание кадра от фильтра камеры");
+    }
+    painter.setPen(QPen(QColor(255, 255, 255, 45), 1, Qt::DashLine));
+    for (int x = 1; x < 4; ++x)
+        painter.drawLine(QPointF(bounds.left() + bounds.width() * x / 4.0, bounds.top()),
+                         QPointF(bounds.left() + bounds.width() * x / 4.0, bounds.bottom()));
+    for (int y = 1; y < 4; ++y)
+        painter.drawLine(QPointF(bounds.left(), bounds.top() + bounds.height() * y / 4.0),
+                         QPointF(bounds.right(), bounds.top() + bounds.height() * y / 4.0));
+
+    for (int i = 0; i < regions.size(); ++i) {
+        const auto &region = regions[i];
+        const QColor color = regionColor(i);
+        painter.setBrush(QColor(color.red(), color.green(), color.blue(), i == regionIndex_ ? 40 : 18));
+        painter.setPen(QPen(color, i == regionIndex_ ? 2.4 : 1.4));
+        painter.drawPath(regionPath(region, bounds));
+        if (i == regionIndex_) {
+            for (const auto &contour : region.contours) {
+                for (const auto &anchor : contour.anchors) {
+                    const QPointF p = fromNormalized(anchor.point);
+                    painter.setPen(QPen(QColor(8, 12, 18), 1));
+                    painter.setBrush(QColor(244, 248, 255));
+                    painter.drawEllipse(p, 4.2, 4.2);
+                    if (!anchor.outHandle.isNull()) {
+                        const QPointF h = fromNormalized(anchor.outHandle);
+                        painter.setPen(QPen(color, 1, Qt::DashLine));
+                        painter.drawLine(p, h);
+                        painter.setBrush(color);
+                        painter.drawEllipse(h, 3, 3);
+                    }
+                }
+            }
+        }
+    }
+    painter.setPen(QColor(210, 222, 238));
+    painter.drawText(QRectF(bounds.left() + 8, bounds.top() + 6, bounds.width() - 16, 20),
+                     Qt::AlignLeft | Qt::AlignVCenter, penMode_ ? "PEN TOOL · клик — точка, перетаскивание — кривая" : "РЕДАКТИРОВАНИЕ · перетаскивай точки");
+}
+void RegionCanvas::mousePressEvent(QMouseEvent *event) {
+    if (!state_ || event->button() != Qt::LeftButton || regionIndex_ < 0)
+        return;
+    const QPointF n = toNormalized(event->position());
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    if (regionIndex_ >= state_->regions.size())
+        return;
+    auto &region = state_->regions[regionIndex_];
+    if (penMode_) {
+        if (region.contours.isEmpty() || region.contours.last().closed)
+            region.contours.append(Contour{});
+        auto &contour = region.contours.last();
+        if (contour.anchors.size() >= 3 &&
+            QLineF(fromNormalized(n), fromNormalized(contour.anchors.first().point)).length() < 13.0) {
+            contour.closed = true;
+            dragging_ = false;
+        } else {
+            Anchor a;
+            a.point = n;
+            contour.anchors.append(a);
+            draggedContour_ = region.contours.size() - 1;
+            draggedAnchor_ = contour.anchors.size() - 1;
+            dragging_ = true;
+        }
+    } else {
+        double best = 16.0;
+        draggedAnchor_ = -1;
+        draggedContour_ = -1;
+        for (int ci = 0; ci < region.contours.size(); ++ci) {
+            for (int ai = 0; ai < region.contours[ci].anchors.size(); ++ai) {
+                const double d = QLineF(event->position(), fromNormalized(region.contours[ci].anchors[ai].point)).length();
+                if (d < best) { best = d; draggedContour_ = ci; draggedAnchor_ = ai; }
+            }
+        }
+        dragging_ = draggedAnchor_ >= 0;
+    }
+    if (dragging_ && event->buttons().testFlag(Qt::LeftButton) && penMode_) {
+        auto &a = region.contours[draggedContour_].anchors[draggedAnchor_];
+        a.outHandle = n;
+    }
+    ++state_->revision;
+    update();
+    if (onChanged) onChanged();
+}
+void RegionCanvas::mouseMoveEvent(QMouseEvent *event) {
+    if (!dragging_ || !state_ || draggedAnchor_ < 0)
+        return;
+    const QPointF n = toNormalized(event->position());
+    {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        if (regionIndex_ >= state_->regions.size())
+            return;
+        auto &region = state_->regions[regionIndex_];
+        if (draggedContour_ < 0 || draggedContour_ >= region.contours.size())
+            return;
+        auto &contour = region.contours[draggedContour_];
+        if (draggedAnchor_ >= contour.anchors.size())
+            return;
+        auto &a = contour.anchors[draggedAnchor_];
+        if (penMode_) {
+            const QPointF delta = n - a.point;
+            a.outHandle = n;
+            a.inHandle = a.point - delta;
+        } else {
+            const QPointF delta = n - a.point;
+            a.point = n;
+            if (!a.inHandle.isNull()) a.inHandle += delta;
+            if (!a.outHandle.isNull()) a.outHandle += delta;
+        }
+        ++state_->revision;
+    }
+    update();
+    if (onChanged) onChanged();
+}
+void RegionCanvas::mouseReleaseEvent(QMouseEvent *event) {
+    Q_UNUSED(event);
+    dragging_ = false;
+    draggedAnchor_ = -1;
+    draggedContour_ = -1;
+}
+
+EditorDock::EditorDock(QWidget *parent) : QWidget(parent) {
+    setObjectName("LocalCorrectionEditor");
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(8, 8, 8, 8);
+    auto *targetRow = new QHBoxLayout();
+    targetRow->addWidget(new QLabel("Фильтр:", this));
+    targetCombo_ = new QComboBox(this);
+    targetRow->addWidget(targetCombo_, 1);
+    root->addLayout(targetRow);
+
+    auto *body = new QHBoxLayout();
+    canvas_ = new RegionCanvas(this);
+    body->addWidget(canvas_, 3);
+
+    auto *side = new QWidget(this);
+    side->setMinimumWidth(285);
+    side->setMaximumWidth(390);
+    auto *sideLayout = new QVBoxLayout(side);
+    sideLayout->setContentsMargins(0, 0, 0, 0);
+
+    sideLayout->addWidget(new QLabel("Слои областей", side));
+    regionList_ = new QListWidget(side);
+    regionList_->setMaximumHeight(145);
+    sideLayout->addWidget(regionList_);
+
+    auto *layerButtons = new QGridLayout();
+    auto addButton = [&](const QString &name, int row, int col, auto fn) {
+        auto *b = new QPushButton(name, side);
+        layerButtons->addWidget(b, row, col);
+        QObject::connect(b, &QPushButton::clicked, this, fn);
+    };
+    addButton("＋ Область", 0, 0, [this] { addRegion(); });
+    addButton("− Удалить", 0, 1, [this] { deleteRegion(); });
+    addButton("Копия", 1, 0, [this] { duplicateRegion(); });
+    addButton("↑", 1, 1, [this] { moveRegion(-1); });
+    addButton("↓", 1, 2, [this] { moveRegion(1); });
+    addButton("＋ Контур", 2, 0, [this] { addContour(); });
+    sideLayout->addLayout(layerButtons);
+
+    auto *tools = new QHBoxLayout();
+    auto *penButton = new QPushButton("Pen Tool", side);
+    auto *selectButton = new QPushButton("Точки", side);
+    auto *aiButton = new QPushButton("ИИ-выделение", side);
+    aiButton->setEnabled(false);
+    aiButton->setToolTip("ИИ-выделение будет подключено после стабилизации ручной системы масок.");
+    tools->addWidget(penButton);
+    tools->addWidget(selectButton);
+    tools->addWidget(aiButton);
+    sideLayout->addLayout(tools);
+    QObject::connect(penButton, &QPushButton::clicked, this, [this] { penMode_ = true; canvas_->setPenMode(true); });
+    QObject::connect(selectButton, &QPushButton::clicked, this, [this] { penMode_ = false; canvas_->setPenMode(false); });
+
+    auto *flags = new QHBoxLayout();
+    enabled_ = new QCheckBox("Активна", side);
+    invert_ = new QCheckBox("Инверсия", side);
+    flags->addWidget(enabled_);
+    flags->addWidget(invert_);
+    sideLayout->addLayout(flags);
+
+    auto *scrollContents = new QWidget(side);
+    auto *form = new QVBoxLayout(scrollContents);
+    form->setContentsMargins(0, 0, 0, 0);
+    QLabel *v = nullptr;
+    feather_ = makeSlider(scrollContents, 0, 48, 8); form->addWidget(sliderRow("Растушёвка", feather_, &v, scrollContents));
+    opacity_ = makeSlider(scrollContents, 0, 100, 100); form->addWidget(sliderRow("Сила эффекта", opacity_, &v, scrollContents));
+    brightness_ = makeSlider(scrollContents, -100, 100, 0); form->addWidget(sliderRow("Яркость", brightness_, &v, scrollContents));
+    contrast_ = makeSlider(scrollContents, -100, 100, 0); form->addWidget(sliderRow("Контраст", contrast_, &v, scrollContents));
+    saturation_ = makeSlider(scrollContents, -100, 100, 0); form->addWidget(sliderRow("Насыщенность", saturation_, &v, scrollContents));
+    temperature_ = makeSlider(scrollContents, -100, 100, 0); form->addWidget(sliderRow("Температура", temperature_, &v, scrollContents));
+    hue_ = makeSlider(scrollContents, -180, 180, 0); form->addWidget(sliderRow("Оттенок", hue_, &v, scrollContents));
+    exposure_ = makeSlider(scrollContents, -100, 100, 0); form->addWidget(sliderRow("Экспозиция", exposure_, &v, scrollContents));
+    gamma_ = makeSlider(scrollContents, -100, 100, 0); form->addWidget(sliderRow("Гамма", gamma_, &v, scrollContents));
+    red_ = makeSlider(scrollContents, 0, 200, 100); form->addWidget(sliderRow("Красный", red_, &v, scrollContents));
+    green_ = makeSlider(scrollContents, 0, 200, 100); form->addWidget(sliderRow("Зелёный", green_, &v, scrollContents));
+    blue_ = makeSlider(scrollContents, 0, 200, 100); form->addWidget(sliderRow("Синий", blue_, &v, scrollContents));
+    sharpness_ = makeSlider(scrollContents, 0, 100, 0); form->addWidget(sliderRow("Резкость", sharpness_, &v, scrollContents));
+    auto *scroll = new QScrollArea(side);
+    scroll->setWidgetResizable(true);
+    scroll->setWidget(scrollContents);
+    sideLayout->addWidget(scroll, 1);
+    auto *reset = new QPushButton("Сбросить настройки области", side);
+    sideLayout->addWidget(reset);
+    QObject::connect(reset, &QPushButton::clicked, this, [this] {
+        updateSelectedCorrection([](Correction &c) { c = Correction{}; });
+        refreshControls();
+    });
+    status_ = new QLabel("Добавь фильтр «Локальная коррекция изображения» на источник камеры.", this);
+    status_->setWordWrap(true);
+    root->addWidget(status_);
+    body->addWidget(side, 1);
+    root->addLayout(body, 1);
+
+    connect(targetCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
+        if (index >= 0 && index < states_.size()) setCurrentState(states_[index]);
+    });
+    connect(regionList_, &QListWidget::currentRowChanged, this, [this](int row) {
+        selectedRegion_ = row;
+        canvas_->setRegionIndex(row);
+        refreshControls();
+    });
+    connect(enabled_, &QCheckBox::toggled, this, [this](bool v) {
+        if (updatingUi_ || !currentState_) return;
+        std::lock_guard<std::mutex> lock(currentState_->mutex);
+        if (auto *r = selectedRegionLocked(*currentState_)) r->enabled = v;
+        ++currentState_->revision; markChanged();
+    });
+    connect(invert_, &QCheckBox::toggled, this, [this](bool v) {
+        if (updatingUi_ || !currentState_) return;
+        std::lock_guard<std::mutex> lock(currentState_->mutex);
+        if (auto *r = selectedRegionLocked(*currentState_)) r->inverted = v;
+        ++currentState_->revision; markChanged();
+    });
+    auto bindInt = [this](QSlider *slider, std::function<void(Region &, int)> fn) {
+        connect(slider, &QSlider::valueChanged, this, [this, fn](int value) {
+            if (updatingUi_ || !currentState_) return;
+            {
+                std::lock_guard<std::mutex> lock(currentState_->mutex);
+                if (auto *r = selectedRegionLocked(*currentState_)) fn(*r, value);
+                ++currentState_->revision;
+            }
+            markChanged();
+        });
+    };
+    bindInt(feather_, [](Region &r, int v) { r.feather = v; });
+    bindInt(opacity_, [](Region &r, int v) { r.correction.opacity = v / 100.0; });
+    bindInt(brightness_, [](Region &r, int v) { r.correction.brightness = v / 100.0; });
+    bindInt(contrast_, [](Region &r, int v) { r.correction.contrast = v / 100.0; });
+    bindInt(saturation_, [](Region &r, int v) { r.correction.saturation = v / 100.0; });
+    bindInt(temperature_, [](Region &r, int v) { r.correction.temperature = v / 100.0; });
+    bindInt(hue_, [](Region &r, int v) { r.correction.hue = v / 180.0; });
+    bindInt(exposure_, [](Region &r, int v) { r.correction.exposure = v / 100.0; });
+    bindInt(gamma_, [](Region &r, int v) { r.correction.gamma = v / 100.0; });
+    bindInt(red_, [](Region &r, int v) { r.correction.red = v / 100.0; });
+    bindInt(green_, [](Region &r, int v) { r.correction.green = v / 100.0; });
+    bindInt(blue_, [](Region &r, int v) { r.correction.blue = v / 100.0; });
+    bindInt(sharpness_, [](Region &r, int v) { r.correction.sharpness = v / 100.0; });
+
+    canvas_->onChanged = [this] { markChanged(); refreshRegionList(); };
+    refreshTimer_ = new QTimer(this);
+    refreshTimer_->setInterval(350);
+    connect(refreshTimer_, &QTimer::timeout, this, [this] { refreshTargets(); canvas_->update(); });
+    refreshTimer_->start();
+    saveTimer_ = new QTimer(this);
+    saveTimer_->setSingleShot(true);
+    saveTimer_->setInterval(250);
+    connect(saveTimer_, &QTimer::timeout, this, [this] { if (currentState_) saveStateToObs(currentState_); });
+    refreshTargets();
+}
+Region *EditorDock::selectedRegionLocked(FilterState &state) {
+    return selectedRegion_ >= 0 && selectedRegion_ < state.regions.size() ? &state.regions[selectedRegion_] : nullptr;
+}
+void EditorDock::setCurrentState(const FilterStatePtr &state) {
+    currentState_ = state;
+    selectedRegion_ = 0;
+    canvas_->setState(state);
+    refreshRegionList();
+    refreshControls();
+}
+void EditorDock::refreshTargets() {
+    const auto found = registeredFilterStates();
+    bool same = found.size() == states_.size();
+    if (same) {
+        for (int i = 0; i < found.size(); ++i)
+            if (found[i]->id != states_[i]->id) { same = false; break; }
+    }
+    if (same) return;
+    const QString currentId = currentState_ ? currentState_->id : QString();
+    states_ = found;
+    QSignalBlocker blocker(targetCombo_);
+    targetCombo_->clear();
+    int selected = -1;
+    for (int i = 0; i < states_.size(); ++i) {
+        targetCombo_->addItem(states_[i]->displayName, states_[i]->id);
+        if (states_[i]->id == currentId) selected = i;
+    }
+    if (selected < 0 && !states_.isEmpty()) selected = 0;
+    targetCombo_->setCurrentIndex(selected);
+    if (selected >= 0) setCurrentState(states_[selected]);
+    else {
+        currentState_.reset();
+        canvas_->setState({});
+        status_->setText("Сначала добавь фильтр «Локальная коррекция изображения» на источник камеры.");
+    }
+}
+void EditorDock::refreshRegionList() {
+    QSignalBlocker blocker(regionList_);
+    regionList_->clear();
+    if (!currentState_) return;
+    QVector<Region> regions;
+    { std::lock_guard<std::mutex> lock(currentState_->mutex); regions = currentState_->regions; }
+    for (const auto &r : regions)
+        regionList_->addItem((r.enabled ? "● " : "○ ") + r.name);
+    if (selectedRegion_ >= regions.size()) selectedRegion_ = regions.size() - 1;
+    regionList_->setCurrentRow(selectedRegion_);
+    canvas_->setRegionIndex(selectedRegion_);
+}
+void EditorDock::refreshControls() {
+    updatingUi_ = true;
+    Region r;
+    bool valid = false;
+    if (currentState_) {
+        std::lock_guard<std::mutex> lock(currentState_->mutex);
+        if (const auto *found = selectedRegionLocked(*currentState_)) { r = *found; valid = true; }
+    }
+    const QSignalBlocker b0(enabled_), b1(invert_), b2(feather_), b3(opacity_), b4(brightness_), b5(contrast_),
+        b6(saturation_), b7(temperature_), b8(hue_), b9(exposure_), b10(gamma_), b11(red_), b12(green_), b13(blue_), b14(sharpness_);
+    enabled_->setEnabled(valid); invert_->setEnabled(valid);
+    feather_->setEnabled(valid); opacity_->setEnabled(valid);
+    enabled_->setChecked(valid && r.enabled); invert_->setChecked(valid && r.inverted);
+    feather_->setValue(valid ? int(r.feather) : 8);
+    opacity_->setValue(valid ? int(r.correction.opacity * 100) : 100);
+    brightness_->setValue(valid ? int(r.correction.brightness * 100) : 0);
+    contrast_->setValue(valid ? int(r.correction.contrast * 100) : 0);
+    saturation_->setValue(valid ? int(r.correction.saturation * 100) : 0);
+    temperature_->setValue(valid ? int(r.correction.temperature * 100) : 0);
+    hue_->setValue(valid ? int(r.correction.hue * 180) : 0);
+    exposure_->setValue(valid ? int(r.correction.exposure * 100) : 0);
+    gamma_->setValue(valid ? int(r.correction.gamma * 100) : 0);
+    red_->setValue(valid ? int(r.correction.red * 100) : 100);
+    green_->setValue(valid ? int(r.correction.green * 100) : 100);
+    blue_->setValue(valid ? int(r.correction.blue * 100) : 100);
+    sharpness_->setValue(valid ? int(r.correction.sharpness * 100) : 0);
+    for (auto *w : {feather_, opacity_, brightness_, contrast_, saturation_, temperature_, hue_, exposure_, gamma_, red_, green_, blue_, sharpness_})
+        w->setEnabled(valid);
+    status_->setText(valid ? "Изменения областей сохраняются в настройках фильтра OBS." :
+        "Создай область кнопкой «＋ Область», затем обведи её контуром на предпросмотре.");
+    updatingUi_ = false;
+}
+void EditorDock::markChanged(bool save) {
+    if (!currentState_) return;
+    {
+        std::lock_guard<std::mutex> lock(currentState_->mutex);
+        ++currentState_->revision;
+    }
+    canvas_->update();
+    if (save) saveTimer_->start();
+}
+void EditorDock::addRegion() {
+    if (!currentState_) return;
+    {
+        std::lock_guard<std::mutex> lock(currentState_->mutex);
+        if (currentState_->regions.size() >= MaxRegions) {
+            status_->setText("В этой версии поддерживается до 8 областей на фильтр.");
+            return;
+        }
+        Region r;
+        r.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        r.name = QString("Область %1").arg(currentState_->regions.size() + 1);
+        currentState_->regions.append(r);
+        ++currentState_->revision;
+        selectedRegion_ = currentState_->regions.size() - 1;
+    }
+    refreshRegionList(); refreshControls(); markChanged();
+}
+void EditorDock::deleteRegion() {
+    if (!currentState_ || selectedRegion_ < 0) return;
+    {
+        std::lock_guard<std::mutex> lock(currentState_->mutex);
+        if (selectedRegion_ >= currentState_->regions.size()) return;
+        currentState_->regions.removeAt(selectedRegion_);
+        selectedRegion_ = std::min(selectedRegion_, int(currentState_->regions.size()) - 1);
+        ++currentState_->revision;
+    }
+    refreshRegionList(); refreshControls(); markChanged();
+}
+void EditorDock::duplicateRegion() {
+    if (!currentState_) return;
+    {
+        std::lock_guard<std::mutex> lock(currentState_->mutex);
+        if (selectedRegion_ < 0 || selectedRegion_ >= currentState_->regions.size() || currentState_->regions.size() >= MaxRegions) return;
+        Region copy = currentState_->regions[selectedRegion_];
+        copy.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        copy.name += " (копия)";
+        currentState_->regions.insert(selectedRegion_ + 1, copy);
+        ++selectedRegion_;
+        ++currentState_->revision;
+    }
+    refreshRegionList(); refreshControls(); markChanged();
+}
+void EditorDock::moveRegion(int direction) {
+    if (!currentState_) return;
+    {
+        std::lock_guard<std::mutex> lock(currentState_->mutex);
+        const int next = selectedRegion_ + direction;
+        if (selectedRegion_ < 0 || next < 0 || next >= currentState_->regions.size()) return;
+        currentState_->regions.swapItemsAt(selectedRegion_, next);
+        selectedRegion_ = next;
+        ++currentState_->revision;
+    }
+    refreshRegionList(); markChanged();
+}
+void EditorDock::addContour() {
+    if (!currentState_) return;
+    {
+        std::lock_guard<std::mutex> lock(currentState_->mutex);
+        if (auto *r = selectedRegionLocked(*currentState_))
+            r->contours.append(Contour{});
+        ++currentState_->revision;
+    }
+    markChanged();
+}
+void EditorDock::updateSelectedCorrection(const std::function<void(Correction &)> &fn) {
+    if (!currentState_) return;
+    {
+        std::lock_guard<std::mutex> lock(currentState_->mutex);
+        if (auto *r = selectedRegionLocked(*currentState_))
+            fn(r->correction);
+        ++currentState_->revision;
+    }
+    markChanged();
+}
+}
