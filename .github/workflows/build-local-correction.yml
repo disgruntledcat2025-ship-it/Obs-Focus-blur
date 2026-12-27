@@ -19,7 +19,7 @@ permissions:
 jobs:
   windows-x64:
     name: Compile Local Correction for OBS (Windows x64)
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - name: Checkout project
         uses: actions/checkout@v4
