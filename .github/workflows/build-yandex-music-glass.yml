@@ -1,0 +1,107 @@
+name: Build Yandex Music Glass Player OBS plugin
+
+on:
+  push:
+    branches:
+      - plugin3/yandex-music-glass-player
+    paths:
+      - 'YandexMusicGlass/**'
+      - '.github/workflows/build-yandex-music-glass.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: yandex-music-glass-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    name: Compile Yandex Music Glass Player (Windows x64)
+    runs-on: windows-2022
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Checkout OBS plugin template build support
+        uses: actions/checkout@v4
+        with:
+          repository: obsproject/obs-plugintemplate
+          ref: 3e7d7ac3b5342cd7d9b88890b9c70b472d1520fc
+          path: _obs-plugintemplate
+
+      - name: Prepare OBS build system and verified source hash
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Copy-Item '.\_obs-plugintemplate\cmake' '.\YandexMusicGlass\cmake' -Recurse -Force
+          $obsVersion = '32.0.4'
+          $obsZip = Join-Path $PWD "obs-studio-$obsVersion.zip"
+          Invoke-WebRequest -Uri "https://github.com/obsproject/obs-studio/archive/refs/tags/$obsVersion.zip" -OutFile $obsZip
+          $hash = (Get-FileHash -LiteralPath $obsZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $specPath = '.\YandexMusicGlass\buildspec.json'
+          $spec = Get-Content -LiteralPath $specPath -Raw | ConvertFrom-Json
+          $spec.dependencies.'obs-studio'.hashes.'windows-x64' = $hash
+          $spec | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $specPath -Encoding utf8
+          Write-Host "OBS $obsVersion source hash: $hash"
+
+      - name: Configure plugin
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake -S .\YandexMusicGlass -B .\YandexMusicGlass\build_x64 -G "Visual Studio 17 2022" -A x64
+
+      - name: Compile plugin
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake --build .\YandexMusicGlass\build_x64 --config Release --parallel
+
+      - name: Install and verify plugin resources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $prefix = Join-Path $PWD 'YandexMusicGlass\package'
+          cmake --install .\YandexMusicGlass\build_x64 --config Release --prefix $prefix
+          $dll = Get-ChildItem -LiteralPath $prefix -Filter 'yandex-music-glass.dll' -Recurse -File | Select-Object -First 1
+          if (-not $dll) { throw 'Yandex Music Glass module DLL was not installed.' }
+          $effect = Get-ChildItem -LiteralPath $prefix -Filter 'yandex_music_glass.effect' -Recurse -File | Select-Object -First 1
+          if (-not $effect) { throw 'Liquid Glass effect file was not installed.' }
+          $locale = Get-ChildItem -LiteralPath $prefix -Filter 'ru-RU.ini' -Recurse -File | Select-Object -First 1
+          if (-not $locale) { throw 'Russian locale file was not installed.' }
+          Get-FileHash -LiteralPath $dll.FullName -Algorithm SHA256
+
+      - name: Package modern OBS plugin layout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $prefix = Join-Path $PWD 'YandexMusicGlass\package'
+          $bundleRoot = Join-Path $PWD 'YandexMusicGlass\dist\yandex-music-glass'
+          New-Item -ItemType Directory -Force -Path $bundleRoot | Out-Null
+          $dll = Get-ChildItem -LiteralPath $prefix -Filter 'yandex-music-glass.dll' -Recurse -File | Select-Object -First 1
+          if (-not $dll) { throw 'Compiled DLL is missing.' }
+          Copy-Item -LiteralPath $dll.FullName -Destination (Join-Path $bundleRoot 'yandex-music-glass.dll') -Force
+          $dataSource = Join-Path $prefix 'yandex-music-glass\data'
+          if (-not (Test-Path -LiteralPath $dataSource -PathType Container)) {
+            throw 'Plugin data folder is missing.'
+          }
+          Copy-Item -LiteralPath $dataSource -Destination (Join-Path $bundleRoot 'data') -Recurse -Force
+          foreach ($required in @(
+            (Join-Path $bundleRoot 'yandex-music-glass.dll'),
+            (Join-Path $bundleRoot 'data\effects\yandex_music_glass.effect'),
+            (Join-Path $bundleRoot 'data\locale\ru-RU.ini')
+          )) {
+            if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+              throw "Package is missing required file: $required"
+            }
+          }
+          Compress-Archive -Path (Join-Path $PWD 'YandexMusicGlass\dist\yandex-music-glass') -DestinationPath (Join-Path $PWD 'YandexMusicGlass-OBS-Windows-x64.zip') -CompressionLevel Optimal
+
+      - name: Upload plugin package
+        uses: actions/upload-artifact@v4
+        with:
+          name: YandexMusicGlass-OBS-Windows-x64
+          path: YandexMusicGlass-OBS-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30
