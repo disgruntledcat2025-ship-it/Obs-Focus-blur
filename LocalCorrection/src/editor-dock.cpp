@@ -380,7 +380,6 @@ EditorDock::EditorDock(QWidget *parent) : QWidget(parent) {
     });
     connect(invert_, &QCheckBox::toggled, this, [this](bool v) {
         if (updatingUi_ || !currentState_) return;
-        std::lock_guard<std::mutex> lock(currentState_->mutex);
         {
             std::lock_guard<std::mutex> lock(currentState_->mutex);
             if (auto *r = selectedRegionLocked(*currentState_)) r->inverted = v;
