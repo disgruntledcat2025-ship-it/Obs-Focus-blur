@@ -95,7 +95,7 @@ struct FilterData {
 
     int xPercent = 5;
     int yPercent = 5;
-    int widthPercent = 47;
+    int widthPercent = 50;
     int blurStrength = 82;
     int fadeMs = 360;
 
@@ -228,7 +228,7 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
 
     // The visualizer sits in its own shallow glass capsule; the animated bars
     // are composited by the GPU shader from the live Windows output meter.
-    const QRectF waveCapsule(78, 342, 1044, 116);
+    const QRectF waveCapsule(78, 370, 1044, 116);
     QPainterPath wavePath;
     wavePath.addRoundedRect(waveCapsule, 39, 39);
     QLinearGradient waveGlass(waveCapsule.topLeft(), waveCapsule.bottomLeft());
@@ -240,7 +240,7 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
     p.setBrush(Qt::NoBrush);
     p.drawPath(wavePath);
     p.setPen(QPen(QColor(255, 255, 255, 28), 1.0));
-    p.drawLine(QPointF(112, 400), QPointF(1088, 400));
+    p.drawLine(QPointF(112, 428), QPointF(1088, 428));
 
     const QRectF coverRect(82, 104, 248, 248);
     const QImage cover = cropSquare(state.cover, 248);
@@ -708,6 +708,11 @@ void *filterCreate(obs_data_t *settings, obs_source_t *source)
     data->xPercent = static_cast<int>(obs_data_get_int(settings, "x_percent"));
     data->yPercent = static_cast<int>(obs_data_get_int(settings, "y_percent"));
     data->widthPercent = static_cast<int>(obs_data_get_int(settings, "width_percent"));
+    // Migrate the previous stock width (47%) to the slightly larger new default.
+    if (data->widthPercent == 47) {
+        data->widthPercent = 50;
+        obs_data_set_int(settings, "width_percent", 50);
+    }
     data->blurStrength = static_cast<int>(obs_data_get_int(settings, "blur_strength"));
     data->fadeMs = static_cast<int>(obs_data_get_int(settings, "fade_ms"));
 
@@ -783,6 +788,10 @@ void filterUpdate(void *opaque, obs_data_t *settings)
         data->xPercent = static_cast<int>(obs_data_get_int(settings, "x_percent"));
         data->yPercent = static_cast<int>(obs_data_get_int(settings, "y_percent"));
         data->widthPercent = static_cast<int>(obs_data_get_int(settings, "width_percent"));
+        if (data->widthPercent == 47) {
+            data->widthPercent = 50;
+            obs_data_set_int(settings, "width_percent", 50);
+        }
         data->blurStrength = static_cast<int>(obs_data_get_int(settings, "blur_strength"));
         data->fadeMs = static_cast<int>(obs_data_get_int(settings, "fade_ms"));
     }
@@ -798,7 +807,7 @@ void filterDefaults(obs_data_t *settings)
     obs_data_set_default_string(settings, "session_source", "");
     obs_data_set_default_int(settings, "x_percent", 5);
     obs_data_set_default_int(settings, "y_percent", 5);
-    obs_data_set_default_int(settings, "width_percent", 47);
+    obs_data_set_default_int(settings, "width_percent", 50);
     obs_data_set_default_int(settings, "blur_strength", 82);
     obs_data_set_default_int(settings, "fade_ms", 360);
 }
