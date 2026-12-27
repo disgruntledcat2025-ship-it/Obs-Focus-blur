@@ -837,35 +837,42 @@ void drawStandaloneTexture(FilterData *data, uint32_t frameWidth, uint32_t frame
     if (!data || !data->widgetTexture || frameWidth == 0 || frameHeight == 0)
         return;
 
-    if (g_effect) {
-        struct vec4 rect;
-        vec4_set(&rect,
-            static_cast<float>(left / frameWidth),
-            static_cast<float>(top / frameHeight),
-            static_cast<float>(width / frameWidth),
-            static_cast<float>(height / frameHeight));
+    struct vec4 rect;
+    vec4_set(&rect,
+        static_cast<float>(left / frameWidth),
+        static_cast<float>(top / frameHeight),
+        static_cast<float>(width / frameWidth),
+        static_cast<float>(height / frameHeight));
 
+    if (g_effect) {
         gs_effect_set_texture(gs_effect_get_param_by_name(g_effect, "widget"),
                               data->widgetTexture);
         gs_effect_set_vec4(gs_effect_get_param_by_name(g_effect, "playerRect"), &rect);
         gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "opacity"),
                             std::clamp(opacity, 0.0f, 1.0f));
 
-        // The plugin's own DrawStandalone technique renders one full-frame
-        // transparent quad and composites the rounded glass card at playerRect.
-        // Do not start a nested loop on OBS's default effect here.
+        // OBS_SOURCE_CUSTOM_DRAW guarantees that no outer default-effect
+        // technique is active, so this pass is not nested inside OBS's pass.
         while (gs_effect_loop(g_effect, "DrawStandalone"))
             gs_draw_sprite(data->widgetTexture, 0, frameWidth, frameHeight);
         return;
     }
 
-    // Last-resort fallback if the custom effect could not be compiled.
-    // obs_source_draw uses the effect pass already active in OBS.
+    // Last-resort fallback uses OBS's base effect in its own explicit pass.
+    // This remains valid because CUSTOM_DRAW disables OBS's automatic wrapper.
+    gs_effect_t *baseEffect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+    if (!baseEffect)
+        return;
+
+    gs_effect_set_texture(gs_effect_get_param_by_name(baseEffect, "image"),
+                          data->widgetTexture);
+
     gs_matrix_push();
     gs_matrix_translate3f(static_cast<float>(left), static_cast<float>(top), 0.0f);
     gs_matrix_scale3f(static_cast<float>(width / kImageWidth),
                       static_cast<float>(height / kImageHeight), 1.0f);
-    obs_source_draw(data->widgetTexture, 0, 0, kImageWidth, kImageHeight, false);
+    while (gs_effect_loop(baseEffect, "Draw"))
+        gs_draw_sprite(data->widgetTexture, 0, kImageWidth, kImageHeight);
     gs_matrix_pop();
 }
 
@@ -1226,7 +1233,11 @@ obs_source_info makeFilterInfo()
     obs_source_info info{};
     info.id = "yandex_music_glass_player";
     info.type = OBS_SOURCE_TYPE_INPUT;
-    info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_INTERACTION | OBS_SOURCE_CONTROLLABLE_MEDIA;
+    // The source runs its own effect passes. Without CUSTOM_DRAW OBS wraps
+    // video_render in its default effect pass, causing nested technique loops
+    // and a blank output (including the Interact preview).
+    info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW |
+                        OBS_SOURCE_INTERACTION | OBS_SOURCE_CONTROLLABLE_MEDIA;
     info.get_name = filterName;
     info.create = filterCreate;
     info.destroy = filterDestroy;
