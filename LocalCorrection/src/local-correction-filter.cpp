@@ -102,7 +102,7 @@ QImage makeMask(const Region &region) {
             auto *dst = image.scanLine(y);
             const auto *src = gray.constScanLine(y);
             for (int x = 0; x < MaskWidth; ++x) {
-                dst[x * 4 + 0] = 255;
+                dst[x * 0 + 0] = 255;
                 dst[x * 4 + 1] = 255;
                 dst[x * 4 + 2] = 255;
                 dst[x * 4 + 3] = src[x];
@@ -110,28 +110,19 @@ QImage makeMask(const Region &region) {
         }
     }
 
-    const QPainterPath path = buildRegionPath(region);
-    if (!path.isEmpty()) {
-        QImage contour(MaskWidth, MaskHeight, QImage::Format_RGBA8888);
-        contour.fill(Qt::transparent);
-        QPainter painter(&contour);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setPen(Qt::NoPen);
+    // Vector contours are composited in layer order. Subtractive contours erase
+    // pixels from the current mask; additive contours extend it.
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(Qt::NoPen);
+    for (const auto &contour : region.contours) {
+        if (!contour.closed || contour.anchors.size() < 3) continue;
+        painter.setCompositionMode(contour.subtract ? QPainter::CompositionMode_DestinationOut
+                                                    : QPainter::CompositionMode_SourceOver);
         painter.setBrush(Qt::white);
-        painter.drawPath(path);
-        painter.end();
-        for (int y = 0; y < MaskHeight; ++y) {
-            auto *dst = image.scanLine(y);
-            const auto *src = contour.constScanLine(y);
-            for (int x = 0; x < MaskWidth; ++x) {
-                const uchar a = std::max(dst[x * 4 + 3], src[x * 4 + 3]);
-                dst[x * 4 + 0] = 255;
-                dst[x * 4 + 1] = 255;
-                dst[x * 4 + 2] = 255;
-                dst[x * 4 + 3] = a;
-            }
-        }
+        painter.drawPath(buildContourPath(contour, QSizeF(MaskWidth, MaskHeight)));
     }
+    painter.end();
 
     if (region.inverted) {
         for (int y = 0; y < MaskHeight; ++y) {
