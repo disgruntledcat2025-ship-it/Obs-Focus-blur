@@ -440,18 +440,29 @@ EditorDock::EditorDock(QWidget *parent) : QWidget(parent) {
     addButton("＋ Контур", 2, 0, [this] { addContour(); });
     sideLayout->addLayout(layerButtons);
 
+    auto *historyRow = new QHBoxLayout();
+    auto *undoButton = new QPushButton("↶ Отменить", side);
+    auto *redoButton = new QPushButton("Повторить ↷", side);
+    historyRow->addWidget(undoButton);
+    historyRow->addWidget(redoButton);
+    sideLayout->addLayout(historyRow);
+    QObject::connect(undoButton, &QPushButton::clicked, this, [this] { applyHistory(true); });
+    QObject::connect(redoButton, &QPushButton::clicked, this, [this] { applyHistory(false); });
+
     auto *tools = new QHBoxLayout();
     auto *penButton = new QPushButton("Pen Tool", side);
     auto *selectButton = new QPushButton("Точки", side);
-    auto *aiButton = new QPushButton("ИИ-выделение", side);
-    aiButton->setEnabled(false);
-    aiButton->setToolTip("ИИ-выделение будет подключено после стабилизации ручной системы масок.");
+    auto *aiButton = new QPushButton("Shift + ЛКМ", side);
+    aiButton->setToolTip("Удерживай Shift и щёлкни по объекту на предпросмотре для экспериментального автовыделения по цвету и границам.");
     tools->addWidget(penButton);
     tools->addWidget(selectButton);
     tools->addWidget(aiButton);
     sideLayout->addLayout(tools);
     QObject::connect(penButton, &QPushButton::clicked, this, [this] { penMode_ = true; canvas_->setPenMode(true); });
     QObject::connect(selectButton, &QPushButton::clicked, this, [this] { penMode_ = false; canvas_->setPenMode(false); });
+    QObject::connect(aiButton, &QPushButton::clicked, this, [this] {
+        status_->setText("Удерживай Shift и нажми левой кнопкой по объекту. Автовыделение использует цветовое сходство и локальные границы, а не нейросетевую модель.");
+    });
 
     auto *flags = new QHBoxLayout();
     enabled_ = new QCheckBox("Активна", side);
@@ -555,6 +566,11 @@ EditorDock::EditorDock(QWidget *parent) : QWidget(parent) {
     bindInt(sharpness_, [](Region &r, int v) { r.correction.sharpness = v / 100.0; });
 
     canvas_->onChanged = [this] { markChanged(); refreshRegionList(); };
+    canvas_->onMessage = [this](const QString &message) { status_->setText(message); };
+    historyTimer_ = new QTimer(this);
+    historyTimer_->setSingleShot(true);
+    historyTimer_->setInterval(400);
+    connect(historyTimer_, &QTimer::timeout, this, [this] { commitHistory(); });
     refreshTimer_ = new QTimer(this);
     refreshTimer_->setInterval(350);
     connect(refreshTimer_, &QTimer::timeout, this, [this] { refreshTargets(); canvas_->update(); });
@@ -571,6 +587,10 @@ Region *EditorDock::selectedRegionLocked(FilterState &state) {
 void EditorDock::setCurrentState(const FilterStatePtr &state) {
     currentState_ = state;
     selectedRegion_ = 0;
+    if (state && !historyCurrent_.contains(state->id)) {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        historyCurrent_[state->id] = serializeRegions(state->regions);
+    }
     canvas_->setState(state);
     refreshRegionList();
     refreshControls();
@@ -654,7 +674,10 @@ void EditorDock::markChanged(bool save) {
         ++currentState_->revision;
     }
     canvas_->update();
-    if (save) saveTimer_->start();
+    if (save) {
+        saveTimer_->start();
+        historyTimer_->start();
+    }
 }
 void EditorDock::addRegion() {
     if (!currentState_) return;
@@ -729,5 +752,74 @@ void EditorDock::updateSelectedCorrection(const std::function<void(Correction &)
         ++currentState_->revision;
     }
     markChanged();
+}
+
+void EditorDock::commitHistory() {
+    if (!currentState_) return;
+    QString id;
+    QString current;
+    {
+        std::lock_guard<std::mutex> lock(currentState_->mutex);
+        id = currentState_->id;
+        current = serializeRegions(currentState_->regions);
+    }
+    const QString previous = historyCurrent_.value(id);
+    if (previous.isEmpty()) {
+        historyCurrent_[id] = current;
+        return;
+    }
+    if (previous == current) return;
+    auto &undo = undoHistory_[id];
+    undo.append(previous);
+    while (undo.size() > 60) undo.removeFirst();
+    redoHistory_[id].clear();
+    historyCurrent_[id] = current;
+}
+
+void EditorDock::applyHistory(bool undo) {
+    if (!currentState_) return;
+    if (historyTimer_ && historyTimer_->isActive()) {
+        historyTimer_->stop();
+        commitHistory();
+    }
+
+    QString id;
+    QString current;
+    {
+        std::lock_guard<std::mutex> lock(currentState_->mutex);
+        id = currentState_->id;
+        current = serializeRegions(currentState_->regions);
+    }
+    QString target;
+    if (undo) {
+        auto &stack = undoHistory_[id];
+        if (stack.isEmpty()) {
+            status_->setText("Нет действий для отмены.");
+            return;
+        }
+        redoHistory_[id].append(current);
+        target = stack.takeLast();
+    } else {
+        auto &stack = redoHistory_[id];
+        if (stack.isEmpty()) {
+            status_->setText("Нет действий для повтора.");
+            return;
+        }
+        undoHistory_[id].append(current);
+        target = stack.takeLast();
+    }
+
+    const QVector<Region> restored = deserializeRegions(target);
+    {
+        std::lock_guard<std::mutex> lock(currentState_->mutex);
+        currentState_->regions = restored;
+        ++currentState_->revision;
+    }
+    historyCurrent_[id] = target;
+    saveStateToObs(currentState_);
+    refreshRegionList();
+    refreshControls();
+    canvas_->update();
+    status_->setText(undo ? "Последнее действие отменено." : "Действие повторено.");
 }
 }
