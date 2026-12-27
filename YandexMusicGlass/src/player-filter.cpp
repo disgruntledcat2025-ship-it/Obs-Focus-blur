@@ -1032,8 +1032,6 @@ obs_source_info makeFilterInfo()
 
 obs_source_info g_filterInfo = makeFilterInfo();
 
-obs_source_info g_filterInfo = makeFilterInfo();obs_source_info g_filterInfo = makeFilterInfo();
-
 } // namespace
 
 void registerPlayerFilter()
