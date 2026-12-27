@@ -43,7 +43,7 @@ using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionM
 using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus;
 
 constexpr int kImageWidth = 1200;
-constexpr int kImageHeight = 500;
+constexpr int kImageHeight = 820;
 
 enum class PlayerCommand {
     Previous,
@@ -160,9 +160,9 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
     p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing |
                      QPainter::SmoothPixmapTransform, true);
 
-    const QRectF panel(12, 12, 1176, 476);
+    const QRectF panel(12, 12, 1176, 796);
     QPainterPath panelPath;
-    panelPath.addRoundedRect(panel, 76, 76);
+    panelPath.addRoundedRect(panel, 72, 72);
 
     // Subtle blue aura and a narrow glass edge.
     for (int i = 7; i >= 1; --i) {
@@ -170,7 +170,7 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
         p.setPen(QPen(QColor(90, 178, 255, alpha), i * 2.0));
         p.setBrush(Qt::NoBrush);
         p.drawRoundedRect(panel.adjusted(-i * 1.5, -i * 1.5, i * 1.5, i * 1.5),
-                          80 + i, 80 + i);
+                          76 + i, 76 + i);
     }
 
     QLinearGradient glass(panel.topLeft(), panel.bottomRight());
@@ -263,12 +263,12 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
     QFont timeFont(QStringLiteral("Segoe UI"), 23, QFont::Normal);
     p.setFont(timeFont);
     p.setPen(QColor(255, 255, 255, 235));
-    p.drawText(QRectF(105, 258, 170, 36), Qt::AlignLeft | Qt::AlignVCenter,
+    p.drawText(QRectF(105, 505, 170, 36), Qt::AlignLeft | Qt::AlignVCenter,
                formatTime(position));
-    p.drawText(QRectF(925, 258, 170, 36), Qt::AlignRight | Qt::AlignVCenter,
+    p.drawText(QRectF(925, 505, 170, 36), Qt::AlignRight | Qt::AlignVCenter,
                QStringLiteral("-") + formatTime(std::max(0.0, duration - position)));
 
-    const QRectF bar(105, 310, 990, 9);
+    const QRectF bar(105, 565, 990, 9);
     p.setPen(Qt::NoPen);
     p.setBrush(QColor(235, 246, 255, 85));
     p.drawRoundedRect(bar, 5, 5);
@@ -282,7 +282,7 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
     p.setBrush(QColor(255, 255, 255, 250));
     p.drawEllipse(knob, 9.5, 9.5);
 
-    const QPointF centers[3] = {QPointF(505, 410), QPointF(620, 410), QPointF(735, 410)};
+    const QPointF centers[3] = {QPointF(505, 690), QPointF(620, 690), QPointF(735, 690)};
     for (int i = 0; i < 3; ++i) {
         if (hoverButton == i) {
             p.setPen(Qt::NoPen);
@@ -619,7 +619,7 @@ int hitTestButton(FilterData *data, int x, int y)
     const double localX = (x - left) * kImageWidth / cardWidth;
     const double localY = (y - top) * kImageHeight / cardHeight;
 
-    if (localY < 360.0 || localY > 470.0)
+    if (localY < 635.0 || localY > 755.0)
         return -1;
     if (localX >= 455.0 && localX <= 565.0)
         return 0;
