@@ -47,10 +47,15 @@ using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSession;
 using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
 using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus;
 
-constexpr int kImageWidth = 1200;
-constexpr int kImageHeight = 820;
-constexpr int kWaveWidth = 1044;
-constexpr int kWaveHeight = 116;
+constexpr int kLogicalImageWidth = 1200;
+constexpr int kLogicalImageHeight = 820;
+constexpr int kRenderScale = 2;
+constexpr int kImageWidth = kLogicalImageWidth * kRenderScale;
+constexpr int kImageHeight = kLogicalImageHeight * kRenderScale;
+constexpr int kLogicalWaveWidth = 1044;
+constexpr int kLogicalWaveHeight = 116;
+constexpr int kWaveWidth = kLogicalWaveWidth * kRenderScale;
+constexpr int kWaveHeight = kLogicalWaveHeight * kRenderScale;
 
 enum class PlayerCommand {
     Previous,
@@ -180,6 +185,8 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
     QPainter p(&image);
     p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing |
                      QPainter::SmoothPixmapTransform, true);
+    // Geometry and typography are vector-rendered at twice the target resolution.
+    p.scale(kRenderScale, kRenderScale);
 
     // Layered translucent glass: cool neutral tint, soft reflections and a fine
     // refractive edge instead of an opaque blue panel.
@@ -689,8 +696,8 @@ int hitTestButton(FilterData *data, int x, int y)
         static_cast<double>(frameWidth) * xPercent / 100.0);
     const double top = std::min<double>(frameHeight - cardHeight,
         static_cast<double>(frameHeight) * yPercent / 100.0);
-    const double localX = (x - left) * kImageWidth / cardWidth;
-    const double localY = (y - top) * kImageHeight / cardHeight;
+    const double localX = (x - left) * kLogicalImageWidth / cardWidth;
+    const double localY = (y - top) * kLogicalImageHeight / cardHeight;
 
     if (localY < 645.0 || localY > 765.0)
         return -1;
@@ -928,19 +935,21 @@ uint32_t filterGetHeight(void *opaque)
     return data->backgroundScene ? std::max(1u, obs_source_get_height(data->backgroundScene)) : 1080u;
 }
 
-QImage drawWaveformImage(float audioLevel, float phase)
+QImage drawWaveformImage(float audioLevel, float phase, float opacity)
 {
     QImage image(kWaveWidth, kWaveHeight, QImage::Format_RGBA8888);
     image.fill(Qt::transparent);
 
     QPainter painter(&image);
-    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform, true);
+    painter.scale(kRenderScale, kRenderScale);
     painter.setPen(Qt::NoPen);
 
     const float energy = std::clamp(audioLevel, 0.0f, 1.0f);
+    const float fade = std::clamp(opacity, 0.0f, 1.0f);
     const double spacing = 18.0;
     const double barWidth = 7.0;
-    const double centerY = kWaveHeight * 0.5;
+    const double centerY = kLogicalWaveHeight * 0.5;
 
     for (int i = 0; i < 56; ++i) {
         const double shape = std::abs(
@@ -956,10 +965,11 @@ QImage drawWaveformImage(float audioLevel, float phase)
                               barWidth + 3.0, height + 3.0);
         const QRectF barRect(x, centerY - height * 0.5, barWidth, height);
 
-        painter.setBrush(QColor(228, 243, 255, 38));
+        painter.setBrush(QColor(228, 243, 255,
+            static_cast<int>(38.0f * fade)));
         painter.drawRoundedRect(glowRect, 5.0, 5.0);
         painter.setBrush(QColor(250, 253, 255,
-            static_cast<int>(168.0 + energy * 82.0)));
+            static_cast<int>((168.0f + energy * 82.0f) * fade)));
         painter.drawRoundedRect(barRect, 3.5, 3.5);
     }
 
@@ -968,7 +978,7 @@ QImage drawWaveformImage(float audioLevel, float phase)
 
 void drawStandaloneTexture(FilterData *data, uint32_t frameWidth, uint32_t frameHeight,
                             double left, double top, double width, double height,
-                            float opacity, gs_texture_t *waveTexture)
+                            float opacity)
 {
     if (!data || !data->widgetTexture || frameWidth == 0 || frameHeight == 0)
         return;
@@ -986,9 +996,6 @@ void drawStandaloneTexture(FilterData *data, uint32_t frameWidth, uint32_t frame
         gs_effect_set_vec4(gs_effect_get_param_by_name(g_effect, "playerRect"), &rect);
         gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "opacity"),
                             std::clamp(opacity, 0.0f, 1.0f));
-        gs_effect_set_texture(gs_effect_get_param_by_name(g_effect, "waveform"),
-                              waveTexture ? waveTexture : data->widgetTexture);
-
         // OBS_SOURCE_CUSTOM_DRAW guarantees that no outer default-effect
         // technique is active, so this pass is not nested inside OBS's pass.
         while (gs_effect_loop(g_effect, "DrawStandalone"))
@@ -1011,6 +1018,35 @@ void drawStandaloneTexture(FilterData *data, uint32_t frameWidth, uint32_t frame
                       static_cast<float>(height / kImageHeight), 1.0f);
     while (gs_effect_loop(baseEffect, "Draw"))
         gs_draw_sprite(data->widgetTexture, 0, kImageWidth, kImageHeight);
+    gs_matrix_pop();
+}
+
+void drawWaveTexture(FilterData *data, double cardLeft, double cardTop,
+                      double cardWidth, double cardHeight)
+{
+    if (!data || !data->waveTexture)
+        return;
+
+    gs_effect_t *effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+    if (!effect)
+        return;
+
+    gs_eparam_t *image = gs_effect_get_param_by_name(effect, "image");
+    if (!image)
+        return;
+    gs_effect_set_texture(image, data->waveTexture);
+
+    const double left = cardLeft + cardWidth * 78.0 / kLogicalImageWidth;
+    const double top = cardTop + cardHeight * 380.0 / kLogicalImageHeight;
+    const double width = cardWidth * 1044.0 / kLogicalImageWidth;
+    const double height = cardHeight * 116.0 / kLogicalImageHeight;
+
+    gs_matrix_push();
+    gs_matrix_translate3f(static_cast<float>(left), static_cast<float>(top), 0.0f);
+    gs_matrix_scale3f(static_cast<float>(width / kWaveWidth),
+                      static_cast<float>(height / kWaveHeight), 1.0f);
+    while (gs_effect_loop(effect, "Draw"))
+        gs_draw_sprite(data->waveTexture, 0, kWaveWidth, kWaveHeight);
     gs_matrix_pop();
 }
 
@@ -1206,7 +1242,7 @@ void filterRender(void *opaque, gs_effect_t *)
     if (data->waveTexture) {
         const auto now = std::chrono::steady_clock::now();
         if (now - data->lastWaveTextureUpdate >= 33ms) {
-            const QImage waveImage = drawWaveformImage(audioLevel, wavePhase);
+            const QImage waveImage = drawWaveformImage(audioLevel, wavePhase, renderOpacity);
             const QImage waveRgba = waveImage.convertToFormat(QImage::Format_RGBA8888);
             gs_texture_set_image(data->waveTexture, waveRgba.constBits(),
                 static_cast<uint32_t>(waveRgba.bytesPerLine()), false);
@@ -1237,8 +1273,8 @@ void filterRender(void *opaque, gs_effect_t *)
         // Use OBS's standard texture drawing path for the normal card. This
         // keeps the UI visible even if the optional custom blur effect fails.
         drawStandaloneTexture(data, frameWidth, frameHeight,
-                              left, top, cardWidth, cardHeight, renderOpacity,
-                              data->waveTexture);
+                              left, top, cardWidth, cardHeight, renderOpacity);
+        drawWaveTexture(data, left, top, cardWidth, cardHeight);
         if (background)
             obs_source_release(background);
         return;
@@ -1248,8 +1284,8 @@ void filterRender(void *opaque, gs_effect_t *)
     if (!backgroundTexture) {
         obs_source_release(background);
         drawStandaloneTexture(data, frameWidth, frameHeight,
-                              left, top, cardWidth, cardHeight, renderOpacity,
-                              data->waveTexture);
+                              left, top, cardWidth, cardHeight, renderOpacity);
+        drawWaveTexture(data, left, top, cardWidth, cardHeight);
         return;
     }
 
@@ -1271,12 +1307,10 @@ void filterRender(void *opaque, gs_effect_t *)
     gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "blurPixels"),
                         20.0f * static_cast<float>(blurStrength) / 100.0f);
     gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "opacity"), renderOpacity);
-    gs_effect_set_texture(gs_effect_get_param_by_name(g_effect, "waveform"),
-                          data->waveTexture ? data->waveTexture : data->widgetTexture);
-
     while (gs_effect_loop(g_effect, "Draw"))
         gs_draw_sprite(backgroundTexture, 0, frameWidth, frameHeight);
 
+    drawWaveTexture(data, left, top, cardWidth, cardHeight);
     obs_source_release(background);
 }
 
