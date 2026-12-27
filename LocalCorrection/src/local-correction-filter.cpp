@@ -69,7 +69,7 @@ void blurMask(QImage &image, int radius) {
             line[x * 4 + 0] = v;
             line[x * 4 + 1] = v;
             line[x * 4 + 2] = v;
-            line[x * 4 + 3] = 255;
+            line[x * 4 + 3] = v;
         }
     }
 }
