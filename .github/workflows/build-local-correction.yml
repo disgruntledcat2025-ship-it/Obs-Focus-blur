@@ -103,6 +103,64 @@ jobs:
             throw 'Package output is unexpectedly small.'
           }
 
+      - name: Prepare standalone setup payload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installerDir = Join-Path $PWD 'LocalCorrection\\installer'
+          $payload = Join-Path $installerDir 'payload'
+          New-Item -ItemType Directory -Force -Path (Join-Path $payload 'data') | Out-Null
+          $bundle = Join-Path $PWD 'LocalCorrection\\dist\\local-correction'
+          Copy-Item -LiteralPath (Join-Path $bundle 'local-correction.dll') -Destination $payload -Force
+          Copy-Item -LiteralPath (Join-Path $bundle 'data') -Destination (Join-Path $payload 'data') -Recurse -Force
+          foreach ($required in @(
+            (Join-Path $payload 'local-correction.dll'),
+            (Join-Path $payload 'data\\effects\\local_correction.effect'),
+            (Join-Path $payload 'data\\locale\\ru-RU.ini')
+          )) {
+            if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+              throw "Setup payload is missing: $required"
+            }
+          }
+
+      - name: Install Inno Setup compiler
+        shell: pwsh
+        run: |
+          choco install innosetup --yes --no-progress
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc)) {
+            throw "Inno Setup compiler not found at $iscc"
+          }
+          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Compile standalone Russian setup EXE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & $env:ISCC /Qp .\\LocalCorrection\\installer\\LocalCorrectionSetup.iss
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup compiler failed with exit code $LASTEXITCODE"
+          }
+          $setup = '.\\LocalCorrection\\out\\LocalCorrection-Setup.exe'
+          if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) {
+            throw 'Local Correction Setup EXE was not created.'
+          }
+          $item = Get-Item -LiteralPath $setup
+          if ($item.Length -lt 100000) {
+            throw "Installer is unexpectedly small: $($item.Length) bytes"
+          }
+          Write-Host "Created $($item.Name), $($item.Length) bytes"
+          Get-FileHash -LiteralPath $setup -Algorithm SHA256
+
+      - name: Upload standalone setup EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocalCorrection-Setup
+          path: LocalCorrection/out/LocalCorrection-Setup.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
       - name: Upload Local Correction build
         uses: actions/upload-artifact@v4
         with:
