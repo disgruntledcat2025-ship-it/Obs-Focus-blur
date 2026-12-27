@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: yandex-music-glass-${{ github.ref }}
+  group: yandex-music-glass-v030-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
