@@ -1,0 +1,95 @@
+name: Build Yandex Music Glass Player Setup
+
+on:
+  workflow_run:
+    workflows:
+      - Build Yandex Music Glass Player OBS plugin
+    types:
+      - completed
+    branches:
+      - plugin3/yandex-music-glass-player
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  build-setup:
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout installer source
+        uses: actions/checkout@v4
+        with:
+          ref: plugin3/yandex-music-glass-player
+
+      - name: Download verified plugin package
+        uses: actions/download-artifact@v4
+        with:
+          name: YandexMusicGlass-OBS-Windows-x64
+          path: downloaded
+          repository: disgruntledcat2025-ship-it/Obs-Focus-blur
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare installer payload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $PWD 'downloaded\YandexMusicGlass-OBS-Windows-x64.zip'
+          if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) {
+            throw "Plugin archive was not downloaded: $zip"
+          }
+          $extract = Join-Path $PWD 'downloaded\plugin'
+          Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force
+          $bundle = Join-Path $extract 'yandex-music-glass'
+          if (-not (Test-Path -LiteralPath $bundle -PathType Container)) {
+            throw "Expected plugin folder was not found: $bundle"
+          }
+          $payload = Join-Path $PWD 'installer-yandex-music-glass\payload'
+          New-Item -ItemType Directory -Force -Path $payload | Out-Null
+          Copy-Item -Path (Join-Path $bundle '*') -Destination $payload -Recurse -Force
+          foreach ($required in @(
+            (Join-Path $payload 'yandex-music-glass.dll'),
+            (Join-Path $payload 'data\effects\yandex_music_glass.effect'),
+            (Join-Path $payload 'data\locale\ru-RU.ini')
+          )) {
+            if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+              throw "Installer payload is missing: $required"
+            }
+          }
+
+      - name: Install Inno Setup compiler
+        shell: pwsh
+        run: |
+          choco install innosetup --yes --no-progress
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc)) {
+            throw "Inno Setup compiler not found at $iscc"
+          }
+          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Compile Russian graphical installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & $env:ISCC /Qp .\installer-yandex-music-glass\Setup.iss
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup compiler failed with exit code $LASTEXITCODE"
+          }
+          $setup = '.\out\YandexMusicGlass-Setup.exe'
+          if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) {
+            throw 'Yandex Music Glass Setup EXE was not created.'
+          }
+          $item = Get-Item -LiteralPath $setup
+          Write-Host "Created $($item.Name), $($item.Length) bytes"
+          Get-FileHash -LiteralPath $setup -Algorithm SHA256
+
+      - name: Upload setup EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: YandexMusicGlass-Setup
+          path: out/YandexMusicGlass-Setup.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
