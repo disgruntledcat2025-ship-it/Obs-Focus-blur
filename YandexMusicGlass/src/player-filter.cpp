@@ -49,6 +49,8 @@ using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionP
 
 constexpr int kImageWidth = 1200;
 constexpr int kImageHeight = 820;
+constexpr int kWaveWidth = 1044;
+constexpr int kWaveHeight = 116;
 
 enum class PlayerCommand {
     Previous,
@@ -105,6 +107,8 @@ struct FilterData {
     uint32_t frameHeight = 1080;
 
     gs_texture_t *widgetTexture = nullptr;
+    gs_texture_t *waveTexture = nullptr;
+    std::chrono::steady_clock::time_point lastWaveTextureUpdate{};
     uint64_t uploadedRevision = 0;
     float opacity = 0.0f;
     std::chrono::steady_clock::time_point lastOpacityUpdate =
@@ -228,7 +232,7 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
 
     // The visualizer sits in its own shallow glass capsule; the animated bars
     // are composited by the GPU shader from the live Windows output meter.
-    const QRectF waveCapsule(78, 370, 1044, 116);
+    const QRectF waveCapsule(78, 380, 1044, 116);
     QPainterPath wavePath;
     wavePath.addRoundedRect(waveCapsule, 39, 39);
     QLinearGradient waveGlass(waveCapsule.topLeft(), waveCapsule.bottomLeft());
@@ -240,7 +244,7 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
     p.setBrush(Qt::NoBrush);
     p.drawPath(wavePath);
     p.setPen(QPen(QColor(255, 255, 255, 28), 1.0));
-    p.drawLine(QPointF(112, 428), QPointF(1088, 428));
+    p.drawLine(QPointF(112, 438), QPointF(1088, 438));
 
     const QRectF coverRect(82, 104, 248, 248);
     const QImage cover = cropSquare(state.cover, 248);
@@ -312,12 +316,12 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
     QFont timeFont(QStringLiteral("Segoe UI"), 22, QFont::Normal);
     p.setFont(timeFont);
     p.setPen(QColor(255, 255, 255, 225));
-    p.drawText(QRectF(105, 505, 170, 36), Qt::AlignLeft | Qt::AlignVCenter,
+    p.drawText(QRectF(105, 520, 170, 36), Qt::AlignLeft | Qt::AlignVCenter,
                formatTime(position));
-    p.drawText(QRectF(925, 505, 170, 36), Qt::AlignRight | Qt::AlignVCenter,
+    p.drawText(QRectF(925, 520, 170, 36), Qt::AlignRight | Qt::AlignVCenter,
                QStringLiteral("-") + formatTime(std::max(0.0, duration - position)));
 
-    const QRectF progressTrack(105, 565, 990, 8);
+    const QRectF progressTrack(105, 580, 990, 8);
     p.setPen(Qt::NoPen);
     p.setBrush(QColor(255, 255, 255, 92));
     p.drawRoundedRect(progressTrack, 4, 4);
@@ -338,7 +342,7 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
     p.drawEllipse(knob, 7.5, 7.5);
 
     const QPointF centers[3] = {
-        QPointF(505, 690), QPointF(620, 690), QPointF(735, 690)
+        QPointF(505, 700), QPointF(620, 700), QPointF(735, 700)
     };
     for (int i = 0; i < 3; ++i) {
         const bool hovered = hoverButton == i;
@@ -669,7 +673,7 @@ int hitTestButton(FilterData *data, int x, int y)
 {
     uint32_t frameWidth = 1920;
     uint32_t frameHeight = 1080;
-    int xPercent = 5, yPercent = 5, widthPercent = 47;
+    int xPercent = 5, yPercent = 5, widthPercent = 50;
     {
         std::lock_guard<std::mutex> lock(data->mutex);
         frameWidth = data->frameWidth;
@@ -688,7 +692,7 @@ int hitTestButton(FilterData *data, int x, int y)
     const double localX = (x - left) * kImageWidth / cardWidth;
     const double localY = (y - top) * kImageHeight / cardHeight;
 
-    if (localY < 635.0 || localY > 755.0)
+    if (localY < 645.0 || localY > 765.0)
         return -1;
     if (localX >= 455.0 && localX <= 565.0)
         return 0;
@@ -749,6 +753,9 @@ void filterDestroy(void *opaque)
     if (data->widgetTexture)
         gs_texture_destroy(data->widgetTexture);
     data->widgetTexture = nullptr;
+    if (data->waveTexture)
+        gs_texture_destroy(data->waveTexture);
+    data->waveTexture = nullptr;
     if (data->backgroundRender)
         gs_texrender_destroy(data->backgroundRender);
     data->backgroundRender = nullptr;
@@ -921,9 +928,47 @@ uint32_t filterGetHeight(void *opaque)
     return data->backgroundScene ? std::max(1u, obs_source_get_height(data->backgroundScene)) : 1080u;
 }
 
+QImage drawWaveformImage(float audioLevel, float phase)
+{
+    QImage image(kWaveWidth, kWaveHeight, QImage::Format_RGBA8888);
+    image.fill(Qt::transparent);
+
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(Qt::NoPen);
+
+    const float energy = std::clamp(audioLevel, 0.0f, 1.0f);
+    const double spacing = 18.0;
+    const double barWidth = 7.0;
+    const double centerY = kWaveHeight * 0.5;
+
+    for (int i = 0; i < 56; ++i) {
+        const double shape = std::abs(
+            std::sin(i * 1.23 + phase * 1.70) * 0.55 +
+            std::cos(i * 0.57 - phase * 1.12) * 0.30 +
+            std::sin(i * 2.20 + phase * 0.82) * 0.15);
+
+        // Keep a visible low-level baseline; louder passages raise the bars
+        // with a soft attack/release already smoothed by AudioMeter.
+        const double height = 5.0 + energy * (9.0 + shape * 48.0);
+        const double x = 18.0 + i * spacing;
+        const QRectF glowRect(x - 1.5, centerY - height * 0.5 - 1.5,
+                              barWidth + 3.0, height + 3.0);
+        const QRectF barRect(x, centerY - height * 0.5, barWidth, height);
+
+        painter.setBrush(QColor(228, 243, 255, 38));
+        painter.drawRoundedRect(glowRect, 5.0, 5.0);
+        painter.setBrush(QColor(250, 253, 255,
+            static_cast<int>(168.0 + energy * 82.0)));
+        painter.drawRoundedRect(barRect, 3.5, 3.5);
+    }
+
+    return image;
+}
+
 void drawStandaloneTexture(FilterData *data, uint32_t frameWidth, uint32_t frameHeight,
                             double left, double top, double width, double height,
-                            float opacity, float audioLevel, float wavePhase)
+                            float opacity, gs_texture_t *waveTexture)
 {
     if (!data || !data->widgetTexture || frameWidth == 0 || frameHeight == 0)
         return;
@@ -941,9 +986,8 @@ void drawStandaloneTexture(FilterData *data, uint32_t frameWidth, uint32_t frame
         gs_effect_set_vec4(gs_effect_get_param_by_name(g_effect, "playerRect"), &rect);
         gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "opacity"),
                             std::clamp(opacity, 0.0f, 1.0f));
-        gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "audioLevel"),
-                            std::clamp(audioLevel, 0.0f, 1.0f));
-        gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "wavePhase"), wavePhase);
+        gs_effect_set_texture(gs_effect_get_param_by_name(g_effect, "waveform"),
+                              waveTexture ? waveTexture : data->widgetTexture);
 
         // OBS_SOURCE_CUSTOM_DRAW guarantees that no outer default-effect
         // technique is active, so this pass is not nested inside OBS's pass.
@@ -1153,6 +1197,22 @@ void filterRender(void *opaque, gs_effect_t *)
         data->widgetTexture = gs_texture_create(kImageWidth, kImageHeight, GS_RGBA, 1, nullptr, GS_DYNAMIC);
         data->uploadedRevision = 0;
     }
+
+    if (!data->waveTexture) {
+        data->waveTexture = gs_texture_create(kWaveWidth, kWaveHeight, GS_RGBA, 1, nullptr, GS_DYNAMIC);
+        data->lastWaveTextureUpdate = std::chrono::steady_clock::time_point{};
+    }
+
+    if (data->waveTexture) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - data->lastWaveTextureUpdate >= 33ms) {
+            const QImage waveImage = drawWaveformImage(audioLevel, wavePhase);
+            const QImage waveRgba = waveImage.convertToFormat(QImage::Format_RGBA8888);
+            gs_texture_set_image(data->waveTexture, waveRgba.constBits(),
+                static_cast<uint32_t>(waveRgba.bytesPerLine()), false);
+            data->lastWaveTextureUpdate = now;
+        }
+    }
     if (!data->widgetTexture) {
         if (background)
             obs_source_release(background);
@@ -1178,7 +1238,7 @@ void filterRender(void *opaque, gs_effect_t *)
         // keeps the UI visible even if the optional custom blur effect fails.
         drawStandaloneTexture(data, frameWidth, frameHeight,
                               left, top, cardWidth, cardHeight, renderOpacity,
-                              audioLevel, wavePhase);
+                              data->waveTexture);
         if (background)
             obs_source_release(background);
         return;
@@ -1189,7 +1249,7 @@ void filterRender(void *opaque, gs_effect_t *)
         obs_source_release(background);
         drawStandaloneTexture(data, frameWidth, frameHeight,
                               left, top, cardWidth, cardHeight, renderOpacity,
-                              audioLevel, wavePhase);
+                              data->waveTexture);
         return;
     }
 
@@ -1211,8 +1271,8 @@ void filterRender(void *opaque, gs_effect_t *)
     gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "blurPixels"),
                         20.0f * static_cast<float>(blurStrength) / 100.0f);
     gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "opacity"), renderOpacity);
-    gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "audioLevel"), audioLevel);
-    gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "wavePhase"), wavePhase);
+    gs_effect_set_texture(gs_effect_get_param_by_name(g_effect, "waveform"),
+                          data->waveTexture ? data->waveTexture : data->widgetTexture);
 
     while (gs_effect_loop(g_effect, "Draw"))
         gs_draw_sprite(backgroundTexture, 0, frameWidth, frameHeight);
