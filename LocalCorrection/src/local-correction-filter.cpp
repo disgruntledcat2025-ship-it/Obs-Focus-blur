@@ -125,7 +125,7 @@ gs_texture_t *createMaskTexture(const Region *region) {
     else
         image.fill(Qt::transparent);
     const uint8_t *planes[1] = { image.constBits() };
-    return gs_texture_create(MaskWidth, MaskHeight, GS_RGBA, 1, planes, GS_TEXTURE_DYNAMIC);
+    return gs_texture_create(MaskWidth, MaskHeight, GS_RGBA, 1, planes, GS_DYNAMIC);
 }
 
 void destroyMaskTextures(FilterInstance *filter) {
@@ -268,7 +268,7 @@ void *filterCreate(obs_data_t *settings, obs_source_t *context) {
     obs_leave_graphics();
     bfree(effectPath);
     if (!filter->effect) {
-        obs_log(LOG_ERROR, "[LocalCorrection] Failed to load GPU effect.");
+        blog(LOG_ERROR, "[LocalCorrection] Failed to load GPU effect.");
         delete filter;
         return nullptr;
     }
