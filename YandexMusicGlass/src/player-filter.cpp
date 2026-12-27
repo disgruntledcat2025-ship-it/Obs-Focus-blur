@@ -72,6 +72,7 @@ struct FilterData {
     obs_source_t *backgroundScene = nullptr;
     gs_texrender_t *backgroundRender = nullptr;
     bool recursionWarned = false;
+    bool renderWarningLogged = false;
 
     std::mutex mutex;
     std::condition_variable wake;
@@ -839,6 +840,48 @@ uint32_t filterGetHeight(void *opaque)
     return data->backgroundScene ? std::max(1u, obs_source_get_height(data->backgroundScene)) : 1080u;
 }
 
+void drawStandaloneTexture(FilterData *data, double left, double top,
+                            double width, double height)
+{
+    if (!data || !data->widgetTexture)
+        return;
+
+    gs_effect_t *effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+    if (!effect)
+        return;
+
+    gs_eparam_t *image = gs_effect_get_param_by_name(effect, "image");
+    if (!image)
+        return;
+
+    gs_effect_set_texture(image, data->widgetTexture);
+
+    // OBS interaction preview and the normal scene renderer both provide the
+    // source-space orthographic projection. Transform the 1200x820 card into
+    // its configured rectangle in that coordinate space.
+    gs_matrix_push();
+    gs_matrix_translate3f(static_cast<float>(left), static_cast<float>(top), 0.0f);
+    gs_matrix_scale3f(static_cast<float>(width / kImageWidth),
+                      static_cast<float>(height / kImageHeight), 1.0f);
+    while (gs_effect_loop(effect, "Draw"))
+        gs_draw_sprite(data->widgetTexture, 0, kImageWidth, kImageHeight);
+    gs_matrix_pop();
+}
+
+void logRenderWarningOnce(FilterData *data, const char *message)
+{
+    bool shouldLog = false;
+    {
+        std::lock_guard<std::mutex> lock(data->mutex);
+        if (!data->renderWarningLogged) {
+            data->renderWarningLogged = true;
+            shouldLog = true;
+        }
+    }
+    if (shouldLog)
+        blog(LOG_WARNING, "[YandexMusicGlass] %s", message);
+}
+
 bool sceneContainsSource(obs_source_t *sceneSource, obs_source_t *target,
                          int depth, std::unordered_set<obs_source_t *> &visited)
 {
@@ -902,7 +945,7 @@ void filterRender(void *opaque, gs_effect_t *)
     // Backdrop blur is optional. A failed shader or an invalid recursive scene
     // must never suppress the player card itself.
     if (background && !g_effect) {
-        blog(LOG_WARNING, "[YandexMusicGlass] Glass blur effect is unavailable; drawing the player without backdrop blur.");
+        logRenderWarningOnce(data, "Glass blur effect is unavailable; drawing the player without backdrop blur.");
         obs_source_release(background);
         background = nullptr;
         useBackdrop = false;
@@ -957,7 +1000,7 @@ void filterRender(void *opaque, gs_effect_t *)
         }
 
         if (!renderedBackground) {
-            blog(LOG_WARNING, "[YandexMusicGlass] Could not render blur background; drawing the player without backdrop blur.");
+            logRenderWarningOnce(data, "Could not render blur background; drawing the player without backdrop blur.");
             obs_source_release(background);
             background = nullptr;
             useBackdrop = false;
@@ -1003,12 +1046,7 @@ void filterRender(void *opaque, gs_effect_t *)
     if (!useBackdrop) {
         // Use OBS's standard texture drawing path for the normal card. This
         // keeps the UI visible even if the optional custom blur effect fails.
-        obs_source_draw(data->widgetTexture,
-            static_cast<int>(std::lround(left)),
-            static_cast<int>(std::lround(top)),
-            static_cast<uint32_t>(std::max(1.0, std::round(cardWidth))),
-            static_cast<uint32_t>(std::max(1.0, std::round(cardHeight))),
-            false);
+        drawStandaloneTexture(data, left, top, cardWidth, cardHeight);
         if (background)
             obs_source_release(background);
         return;
@@ -1017,12 +1055,7 @@ void filterRender(void *opaque, gs_effect_t *)
     gs_texture_t *backgroundTexture = gs_texrender_get_texture(data->backgroundRender);
     if (!backgroundTexture) {
         obs_source_release(background);
-        obs_source_draw(data->widgetTexture,
-            static_cast<int>(std::lround(left)),
-            static_cast<int>(std::lround(top)),
-            static_cast<uint32_t>(std::max(1.0, std::round(cardWidth))),
-            static_cast<uint32_t>(std::max(1.0, std::round(cardHeight))),
-            false);
+        drawStandaloneTexture(data, left, top, cardWidth, cardHeight);
         return;
     }
 
