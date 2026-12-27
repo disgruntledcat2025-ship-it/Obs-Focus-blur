@@ -5,6 +5,8 @@ uniform float4 playerRect;
 uniform float2 inverseFrameSize;
 uniform float blurPixels;
 uniform float opacity;
+uniform float audioLevel;
+uniform float wavePhase;
 
 sampler_state imageSampler {
     Filter = Linear;
@@ -42,6 +44,40 @@ float roundedMask(float2 uv)
     return 1.0 - smoothstep(-0.006, 0.006, d);
 }
 
+float AudioWave(float2 local)
+{
+    const float left = 0.08;
+    const float width = 0.84;
+    const float bars = 56.0;
+
+    if (local.x < left || local.x > (left + width) ||
+        local.y < 0.385 || local.y > 0.595)
+        return 0.0;
+
+    float scaled = ((local.x - left) / width) * bars;
+    float slot = frac(scaled);
+    float index = floor(scaled);
+    float energy = pow(saturate(audioLevel), 0.76);
+
+    float shape = abs(
+        sin(index * 1.23 + wavePhase * 1.70) * 0.55 +
+        cos(index * 0.57 - wavePhase * 1.12) * 0.30 +
+        sin(index * 2.20 + wavePhase * 0.82) * 0.15);
+
+    float height = 0.0035 + energy * (0.012 + shape * 0.074);
+    float center = 0.488 + sin(index * 0.19 + wavePhase * 0.55) * 0.0035 * energy;
+    float vertical = abs(local.y - center);
+    float horizontalMask = 1.0 - smoothstep(0.185, 0.275, abs(slot - 0.5));
+    float verticalMask = 1.0 - smoothstep(height, height + 0.0045, vertical);
+    return saturate(horizontalMask * verticalMask);
+}
+
+float3 AudioWaveColor()
+{
+    return lerp(float3(0.72, 0.86, 1.0), float3(1.0, 1.0, 1.0),
+                saturate(audioLevel) * 0.65);
+}
+
 float4 PSDraw(VertData v_in) : TARGET
 {
     float2 uv = v_in.uv;
@@ -59,12 +95,14 @@ float4 PSDraw(VertData v_in) : TARGET
     blurred += image.Sample(imageSampler, uv - float2(0.0, stepUV.y)).rgb * 0.17;
 
     // Frosted glass keeps a hint of the original scene while softening detail.
-    float3 glass = lerp(blurred, original.rgb, 0.18);
-    glass = lerp(glass, float3(0.24, 0.47, 0.88), 0.22);
+    float3 glass = lerp(blurred, original.rgb, 0.16);
+    glass = lerp(glass, float3(0.76, 0.84, 0.94), 0.20);
 
     float2 local = (uv - playerRect.xy) / max(playerRect.zw, float2(0.0001, 0.0001));
     float4 ui = widget.Sample(widgetSampler, local);
     float3 result = lerp(glass, ui.rgb, saturate(ui.a));
+    float wave = AudioWave(local);
+    result = lerp(result, AudioWaveColor(), wave * 0.98);
 
     // This is a transparent overlay source. Only the rounded card is composited;
     // the background scene itself remains a separate source, including its audio.
@@ -88,6 +126,9 @@ float4 PSStandalone(VertData v_in) : TARGET
         return float4(0.0, 0.0, 0.0, 0.0);
 
     float4 ui = widget.Sample(widgetSampler, local);
+    float wave = AudioWave(local);
+    ui.rgb = lerp(ui.rgb, AudioWaveColor(), wave * 0.98);
+    ui.a = max(ui.a, wave * 0.92);
     return float4(ui.rgb, ui.a * saturate(opacity));
 }
 
