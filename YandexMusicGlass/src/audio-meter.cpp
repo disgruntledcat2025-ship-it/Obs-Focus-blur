@@ -133,7 +133,7 @@ float measurePacket(const BYTE *buffer, UINT32 frames, DWORD flags,
 void relaxMeter(std::atomic<float> &meter, float target)
 {
     const float current = meter.load(std::memory_order_relaxed);
-    const float factor = target > current ? 0.48f : 0.16f;
+    const float factor = target > current ? 0.48f : 0.11f;
     meter.store(std::clamp(current + (target - current) * factor, 0.0f, 1.0f),
                 std::memory_order_relaxed);
 }
@@ -191,7 +191,7 @@ void AudioMeter::run()
         HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr,
                                       CLSCTX_ALL, IID_PPV_ARGS(&enumerator));
         if (SUCCEEDED(hr))
-            hr = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device);
+            hr = enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &device);
         if (SUCCEEDED(hr))
             hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
                                   reinterpret_cast<void **>(audioClient.GetAddressOf()));
