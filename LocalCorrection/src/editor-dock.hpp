@@ -48,6 +48,7 @@ class EditorDock final : public QWidget {
 public:
     explicit EditorDock(QWidget *parent = nullptr);
     void refreshTargets();
+    void refreshCurrentState();
 
 private:
     void setCurrentState(const FilterStatePtr &state);
