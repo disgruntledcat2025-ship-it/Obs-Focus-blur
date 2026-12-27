@@ -103,9 +103,9 @@ struct FilterData {
 
     gs_texture_t *widgetTexture = nullptr;
     uint64_t uploadedRevision = 0;
-    // -1 means the texture currently contains unmodified alpha for backdrop mode.
-    float uploadedOpacity = -1.0f;
     float opacity = 0.0f;
+    std::chrono::steady_clock::time_point lastOpacityUpdate =
+        std::chrono::steady_clock::now();
 };
 
 gs_effect_t *g_effect = nullptr;
@@ -806,26 +806,10 @@ obs_properties_t *filterProperties(void *opaque)
     return properties;
 }
 
-void filterTick(void *opaque, float seconds)
+void filterTick(void *, float)
 {
-    auto *data = static_cast<FilterData *>(opaque);
-    if (!data)
-        return;
-
-    bool visible = false;
-    int fadeMs = 360;
-    {
-        std::lock_guard<std::mutex> lock(data->mutex);
-        visible = data->targetVisible;
-        fadeMs = data->fadeMs;
-    }
-
-    const float duration = std::max(0.1f, static_cast<float>(fadeMs) / 1000.0f);
-    const float step = std::max(0.0f, seconds) / duration;
-    if (visible)
-        data->opacity = std::min(1.0f, data->opacity + step);
-    else
-        data->opacity = std::max(0.0f, data->opacity - step);
+    // Opacity is advanced from video_render instead of video_tick. OBS may
+    // render the source in the Interact preview without advancing video_tick.
 }
 
 uint32_t filterGetWidth(void *opaque)
@@ -846,31 +830,42 @@ uint32_t filterGetHeight(void *opaque)
     return data->backgroundScene ? std::max(1u, obs_source_get_height(data->backgroundScene)) : 1080u;
 }
 
-void drawStandaloneTexture(FilterData *data, double left, double top,
-                            double width, double height)
+void drawStandaloneTexture(FilterData *data, uint32_t frameWidth, uint32_t frameHeight,
+                            double left, double top, double width, double height,
+                            float opacity)
 {
-    if (!data || !data->widgetTexture)
+    if (!data || !data->widgetTexture || frameWidth == 0 || frameHeight == 0)
         return;
 
-    gs_effect_t *effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
-    if (!effect)
+    if (g_effect) {
+        struct vec4 rect;
+        vec4_set(&rect,
+            static_cast<float>(left / frameWidth),
+            static_cast<float>(top / frameHeight),
+            static_cast<float>(width / frameWidth),
+            static_cast<float>(height / frameHeight));
+
+        gs_effect_set_texture(gs_effect_get_param_by_name(g_effect, "widget"),
+                              data->widgetTexture);
+        gs_effect_set_vec4(gs_effect_get_param_by_name(g_effect, "playerRect"), &rect);
+        gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "opacity"),
+                            std::clamp(opacity, 0.0f, 1.0f));
+
+        // The plugin's own DrawStandalone technique renders one full-frame
+        // transparent quad and composites the rounded glass card at playerRect.
+        // Do not start a nested loop on OBS's default effect here.
+        while (gs_effect_loop(g_effect, "DrawStandalone"))
+            gs_draw_sprite(data->widgetTexture, 0, frameWidth, frameHeight);
         return;
+    }
 
-    gs_eparam_t *image = gs_effect_get_param_by_name(effect, "image");
-    if (!image)
-        return;
-
-    gs_effect_set_texture(image, data->widgetTexture);
-
-    // OBS interaction preview and the normal scene renderer both provide the
-    // source-space orthographic projection. Transform the 1200x820 card into
-    // its configured rectangle in that coordinate space.
+    // Last-resort fallback if the custom effect could not be compiled.
+    // obs_source_draw uses the effect pass already active in OBS.
     gs_matrix_push();
     gs_matrix_translate3f(static_cast<float>(left), static_cast<float>(top), 0.0f);
     gs_matrix_scale3f(static_cast<float>(width / kImageWidth),
                       static_cast<float>(height / kImageHeight), 1.0f);
-    while (gs_effect_loop(effect, "Draw"))
-        gs_draw_sprite(data->widgetTexture, 0, kImageWidth, kImageHeight);
+    obs_source_draw(data->widgetTexture, 0, 0, kImageWidth, kImageHeight, false);
     gs_matrix_pop();
 }
 
@@ -923,7 +918,30 @@ bool sceneContainsSource(obs_source_t *sceneSource, obs_source_t *target,
 void filterRender(void *opaque, gs_effect_t *)
 {
     auto *data = static_cast<FilterData *>(opaque);
-    if (!data || data->opacity <= 0.001f)
+    if (!data)
+        return;
+
+    float renderOpacity = 0.0f;
+    {
+        std::lock_guard<std::mutex> lock(data->mutex);
+        const auto now = std::chrono::steady_clock::now();
+        const float elapsed = std::max(0.0f,
+            std::chrono::duration<float>(now - data->lastOpacityUpdate).count());
+        data->lastOpacityUpdate = now;
+
+        const float duration = std::max(0.1f,
+            static_cast<float>(data->fadeMs) / 1000.0f);
+        const float step = elapsed / duration;
+
+        if (data->targetVisible)
+            data->opacity = std::min(1.0f, data->opacity + step);
+        else
+            data->opacity = std::max(0.0f, data->opacity - step);
+
+        renderOpacity = data->opacity;
+    }
+
+    if (renderOpacity <= 0.001f)
         return;
 
     obs_source_t *background = nullptr;
@@ -1035,36 +1053,11 @@ void filterRender(void *opaque, gs_effect_t *)
         return;
     }
 
-    const float currentOpacity = std::clamp(data->opacity, 0.0f, 1.0f);
-    const bool standaloneModeChanged = useBackdrop
-        ? data->uploadedOpacity >= 0.0f
-        : data->uploadedOpacity < 0.0f;
-    const bool standaloneOpacityChanged = !useBackdrop &&
-        (data->uploadedOpacity < 0.0f ||
-         std::abs(currentOpacity - data->uploadedOpacity) >= 0.02f);
-
-    if (revision != data->uploadedRevision ||
-        standaloneModeChanged || standaloneOpacityChanged) {
-        QImage rgba = overlay.convertToFormat(QImage::Format_RGBA8888);
-
-        // The backdrop shader receives opacity as a uniform. In standalone
-        // mode, fold the same fade value into the card alpha so the default
-        // OBS base effect produces an equally smooth fade.
-        if (!useBackdrop && currentOpacity < 0.999f) {
-            for (int y = 0; y < rgba.height(); ++y) {
-                uchar *row = rgba.scanLine(y);
-                for (int x = 0; x < rgba.width(); ++x) {
-                    const int alphaIndex = x * 4 + 3;
-                    row[alphaIndex] = static_cast<uchar>(
-                        std::lround(static_cast<float>(row[alphaIndex]) * currentOpacity));
-                }
-            }
-        }
-
+    if (revision != data->uploadedRevision) {
+        const QImage rgba = overlay.convertToFormat(QImage::Format_RGBA8888);
         gs_texture_set_image(data->widgetTexture, rgba.constBits(),
             static_cast<uint32_t>(rgba.bytesPerLine()), false);
         data->uploadedRevision = revision;
-        data->uploadedOpacity = useBackdrop ? -1.0f : currentOpacity;
     }
 
     const double cardWidth = static_cast<double>(frameWidth) * widthPercent / 100.0;
@@ -1077,7 +1070,8 @@ void filterRender(void *opaque, gs_effect_t *)
     if (!useBackdrop) {
         // Use OBS's standard texture drawing path for the normal card. This
         // keeps the UI visible even if the optional custom blur effect fails.
-        drawStandaloneTexture(data, left, top, cardWidth, cardHeight);
+        drawStandaloneTexture(data, frameWidth, frameHeight,
+                              left, top, cardWidth, cardHeight, renderOpacity);
         if (background)
             obs_source_release(background);
         return;
@@ -1086,7 +1080,8 @@ void filterRender(void *opaque, gs_effect_t *)
     gs_texture_t *backgroundTexture = gs_texrender_get_texture(data->backgroundRender);
     if (!backgroundTexture) {
         obs_source_release(background);
-        drawStandaloneTexture(data, left, top, cardWidth, cardHeight);
+        drawStandaloneTexture(data, frameWidth, frameHeight,
+                              left, top, cardWidth, cardHeight, renderOpacity);
         return;
     }
 
@@ -1107,7 +1102,7 @@ void filterRender(void *opaque, gs_effect_t *)
     gs_effect_set_vec2(gs_effect_get_param_by_name(g_effect, "inverseFrameSize"), &inverseSize);
     gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "blurPixels"),
                         20.0f * static_cast<float>(blurStrength) / 100.0f);
-    gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "opacity"), data->opacity);
+    gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "opacity"), renderOpacity);
 
     while (gs_effect_loop(g_effect, "Draw"))
         gs_draw_sprite(backgroundTexture, 0, frameWidth, frameHeight);
