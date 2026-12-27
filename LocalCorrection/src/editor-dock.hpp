@@ -70,6 +70,7 @@ private:
     QLabel *status_ = nullptr;
     QCheckBox *enabled_ = nullptr;
     QCheckBox *invert_ = nullptr;
+    QCheckBox *subtractContour_ = nullptr;
     QSlider *feather_ = nullptr;
     QSlider *opacity_ = nullptr;
     QSlider *brightness_ = nullptr;
