@@ -27,5 +27,4 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 )
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE src)
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
-install(DIRECTORY effects DESTINATION data/obs-plugins/${_name})
-install(DIRECTORY data/locale DESTINATION data/obs-plugins/${_name})
+install(DIRECTORY effects DESTINATION "${_name}/data")
