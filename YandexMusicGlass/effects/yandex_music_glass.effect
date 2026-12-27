@@ -1,0 +1,81 @@
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d widget;
+uniform float4 playerRect;
+uniform float2 inverseFrameSize;
+uniform float blurPixels;
+uniform float opacity;
+
+sampler_state imageSampler {
+    Filter = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+sampler_state widgetSampler {
+    Filter = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertData {
+    float4 pos : POSITION;
+    float2 uv : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+    VertData o;
+    o.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    o.uv = v_in.uv;
+    return o;
+}
+
+float roundedMask(float2 uv)
+{
+    float2 local = (uv - playerRect.xy) / max(playerRect.zw, float2(0.0001, 0.0001));
+    if (local.x < 0.0 || local.y < 0.0 || local.x > 1.0 || local.y > 1.0)
+        return 0.0;
+
+    // Rounded rectangle distance field. The different radii compensate for the wide card aspect ratio.
+    float2 q = abs(local - float2(0.5, 0.5)) - float2(0.435, 0.345);
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.065;
+    return 1.0 - smoothstep(-0.006, 0.006, d);
+}
+
+float4 PSDraw(VertData v_in) : TARGET
+{
+    float2 uv = v_in.uv;
+    float4 original = image.Sample(imageSampler, uv);
+    float cardMask = roundedMask(uv) * opacity;
+
+    if (cardMask <= 0.0001)
+        return original;
+
+    float2 stepUV = inverseFrameSize * max(0.0, blurPixels);
+    float3 blurred = original.rgb * 0.32;
+    blurred += image.Sample(imageSampler, uv + float2(stepUV.x, 0.0)).rgb * 0.17;
+    blurred += image.Sample(imageSampler, uv - float2(stepUV.x, 0.0)).rgb * 0.17;
+    blurred += image.Sample(imageSampler, uv + float2(0.0, stepUV.y)).rgb * 0.17;
+    blurred += image.Sample(imageSampler, uv - float2(0.0, stepUV.y)).rgb * 0.17;
+
+    float3 glassTint = float3(0.26, 0.51, 0.88);
+    float3 glass = lerp(blurred, glassTint, 0.17);
+    float3 backdrop = lerp(original.rgb, glass, cardMask);
+
+    float2 local = (uv - playerRect.xy) / max(playerRect.zw, float2(0.0001, 0.0001));
+    float4 ui = widget.Sample(widgetSampler, local);
+    float4 result;
+    result.rgb = lerp(backdrop, ui.rgb, saturate(ui.a * opacity));
+    result.a = original.a;
+    return result;
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSDefault(v_in);
+        pixel_shader = PSDraw(v_in);
+    }
+}
