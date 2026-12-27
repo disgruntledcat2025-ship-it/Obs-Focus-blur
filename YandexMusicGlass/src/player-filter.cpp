@@ -96,6 +96,7 @@ struct FilterData {
     int fadeMs = 360;
 
     int hoveredButton = -1;
+    int pressedButton = -1;
     uint32_t frameWidth = 1920;
     uint32_t frameHeight = 1080;
 
@@ -873,7 +874,7 @@ bool sceneContainsSource(obs_source_t *sceneSource, obs_source_t *target,
 void filterRender(void *opaque, gs_effect_t *)
 {
     auto *data = static_cast<FilterData *>(opaque);
-    if (!data || !g_effect || data->opacity <= 0.001f)
+    if (!data || data->opacity <= 0.001f)
         return;
 
     obs_source_t *background = nullptr;
@@ -896,15 +897,29 @@ void filterRender(void *opaque, gs_effect_t *)
         frameHeight = data->frameHeight;
     }
 
-    const bool hasBackground = background != nullptr;
-    if (hasBackground) {
+    bool useBackdrop = background != nullptr && g_effect != nullptr;
+
+    // Backdrop blur is optional. A failed shader or an invalid recursive scene
+    // must never suppress the player card itself.
+    if (background && !g_effect) {
+        blog(LOG_WARNING, "[YandexMusicGlass] Glass blur effect is unavailable; drawing the player without backdrop blur.");
+        obs_source_release(background);
+        background = nullptr;
+        useBackdrop = false;
+    }
+
+    if (useBackdrop) {
         frameWidth = obs_source_get_width(background);
         frameHeight = obs_source_get_height(background);
+
         if (frameWidth == 0 || frameHeight == 0) {
             obs_source_release(background);
-            return;
+            background = nullptr;
+            useBackdrop = false;
         }
+    }
 
+    if (useBackdrop) {
         std::unordered_set<obs_source_t *> visited;
         const bool recursive = sceneContainsSource(background, data->source, 0, visited);
         if (recursive) {
@@ -915,31 +930,38 @@ void filterRender(void *opaque, gs_effect_t *)
                 data->recursionWarned = true;
             }
             if (warn) {
-                blog(LOG_WARNING, "[YandexMusicGlass] The optional blur scene contains the player. Clear the blur scene setting or choose a separate scene.");
+                blog(LOG_WARNING, "[YandexMusicGlass] The optional blur scene contains the player. Drawing the card without backdrop blur.");
             }
             obs_source_release(background);
-            return;
+            background = nullptr;
+            useBackdrop = false;
         }
+    }
 
+    if (useBackdrop) {
         if (!data->backgroundRender)
             data->backgroundRender = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
-        if (!data->backgroundRender) {
-            obs_source_release(background);
-            return;
+
+        bool renderedBackground = false;
+        if (data->backgroundRender) {
+            gs_texrender_reset(data->backgroundRender);
+            if (gs_texrender_begin(data->backgroundRender, frameWidth, frameHeight)) {
+                gs_projection_push();
+                gs_ortho(0.0f, static_cast<float>(frameWidth),
+                         0.0f, static_cast<float>(frameHeight), -100.0f, 100.0f);
+                obs_source_video_render(background);
+                gs_projection_pop();
+                gs_texrender_end(data->backgroundRender);
+                renderedBackground = true;
+            }
         }
 
-        gs_texrender_reset(data->backgroundRender);
-        if (!gs_texrender_begin(data->backgroundRender, frameWidth, frameHeight)) {
+        if (!renderedBackground) {
+            blog(LOG_WARNING, "[YandexMusicGlass] Could not render blur background; drawing the player without backdrop blur.");
             obs_source_release(background);
-            return;
+            background = nullptr;
+            useBackdrop = false;
         }
-
-        gs_projection_push();
-        gs_ortho(0.0f, static_cast<float>(frameWidth),
-                 0.0f, static_cast<float>(frameHeight), -100.0f, 100.0f);
-        obs_source_video_render(background);
-        gs_projection_pop();
-        gs_texrender_end(data->backgroundRender);
     }
 
     if (frameWidth == 0 || frameHeight == 0 || overlay.isNull()) {
@@ -978,6 +1000,32 @@ void filterRender(void *opaque, gs_effect_t *)
     const double top = std::clamp(static_cast<double>(frameHeight) * yPercent / 100.0,
                                   0.0, std::max(0.0, static_cast<double>(frameHeight) - cardHeight));
 
+    if (!useBackdrop) {
+        // Use OBS's standard texture drawing path for the normal card. This
+        // keeps the UI visible even if the optional custom blur effect fails.
+        obs_source_draw(data->widgetTexture,
+            static_cast<int>(std::lround(left)),
+            static_cast<int>(std::lround(top)),
+            static_cast<uint32_t>(std::max(1.0, std::round(cardWidth))),
+            static_cast<uint32_t>(std::max(1.0, std::round(cardHeight))),
+            false);
+        if (background)
+            obs_source_release(background);
+        return;
+    }
+
+    gs_texture_t *backgroundTexture = gs_texrender_get_texture(data->backgroundRender);
+    if (!backgroundTexture) {
+        obs_source_release(background);
+        obs_source_draw(data->widgetTexture,
+            static_cast<int>(std::lround(left)),
+            static_cast<int>(std::lround(top)),
+            static_cast<uint32_t>(std::max(1.0, std::round(cardWidth))),
+            static_cast<uint32_t>(std::max(1.0, std::round(cardHeight))),
+            false);
+        return;
+    }
+
     struct vec4 rect;
     vec4_set(&rect,
         static_cast<float>(left / frameWidth),
@@ -989,16 +1037,7 @@ void filterRender(void *opaque, gs_effect_t *)
     vec2_set(&inverseSize, 1.0f / static_cast<float>(frameWidth),
              1.0f / static_cast<float>(frameHeight));
 
-    gs_texture_t *backgroundTexture = hasBackground
-        ? gs_texrender_get_texture(data->backgroundRender)
-        : nullptr;
-    if (hasBackground && !backgroundTexture) {
-        obs_source_release(background);
-        return;
-    }
-
-    gs_effect_set_texture(gs_effect_get_param_by_name(g_effect, "image"),
-                          hasBackground ? backgroundTexture : data->widgetTexture);
+    gs_effect_set_texture(gs_effect_get_param_by_name(g_effect, "image"), backgroundTexture);
     gs_effect_set_texture(gs_effect_get_param_by_name(g_effect, "widget"), data->widgetTexture);
     gs_effect_set_vec4(gs_effect_get_param_by_name(g_effect, "playerRect"), &rect);
     gs_effect_set_vec2(gs_effect_get_param_by_name(g_effect, "inverseFrameSize"), &inverseSize);
@@ -1006,23 +1045,43 @@ void filterRender(void *opaque, gs_effect_t *)
                         20.0f * static_cast<float>(blurStrength) / 100.0f);
     gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "opacity"), data->opacity);
 
-    const char *technique = hasBackground ? "Draw" : "DrawStandalone";
-    gs_texture_t *drawTexture = hasBackground ? backgroundTexture : data->widgetTexture;
-    while (gs_effect_loop(g_effect, technique))
-        gs_draw_sprite(drawTexture, 0, frameWidth, frameHeight);
+    while (gs_effect_loop(g_effect, "Draw"))
+        gs_draw_sprite(backgroundTexture, 0, frameWidth, frameHeight);
 
-    if (background)
-        obs_source_release(background);
+    obs_source_release(background);
 }
 
 void filterMouseClick(void *opaque, const obs_mouse_event *event,
                       int32_t type, bool mouseUp, uint32_t)
 {
     auto *data = static_cast<FilterData *>(opaque);
-    if (!data || !event || type != MOUSE_LEFT || !mouseUp)
+    if (!data || !event || type != MOUSE_LEFT)
         return;
 
     const int button = hitTestButton(data, event->x, event->y);
+    if (!mouseUp) {
+        // Remember which control was pressed. OBS sends a separate release
+        // event, sometimes after the pointer has moved outside the source.
+        std::lock_guard<std::mutex> lock(data->mutex);
+        data->pressedButton = button;
+        if (button >= 0) {
+            blog(LOG_DEBUG, "[YandexMusicGlass] Interact press: button=%d x=%d y=%d",
+                 button, event->x, event->y);
+        }
+        return;
+    }
+
+    int pressed = -1;
+    {
+        std::lock_guard<std::mutex> lock(data->mutex);
+        pressed = data->pressedButton;
+        data->pressedButton = -1;
+    }
+
+    if (pressed < 0 || pressed != button)
+        return;
+
+    blog(LOG_INFO, "[YandexMusicGlass] Interact click: button=%d", button);
     if (button == 0)
         queueCommand(data, PlayerCommand::Previous);
     else if (button == 1)
