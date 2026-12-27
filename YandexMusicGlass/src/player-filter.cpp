@@ -1,4 +1,5 @@
 #include "player-filter.hpp"
+#include "audio-meter.hpp"
 
 #include <obs.h>
 #include <obs-interaction.h>
@@ -37,6 +38,7 @@
 #include <vector>
 #include <utility>
 #include <unordered_set>
+#include <memory>
 
 namespace ymgp {
 namespace {
@@ -81,6 +83,7 @@ struct FilterData {
     std::deque<PlayerCommand> commands;
 
     PlayerState state;
+    std::unique_ptr<AudioMeter> audioMeter;
     QImage overlay;
     uint64_t overlayRevision = 1;
     bool targetVisible = false;
@@ -174,26 +177,70 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
     p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing |
                      QPainter::SmoothPixmapTransform, true);
 
-    // Standalone Liquid Glass plate: the widget remains usable even when no
-    // separate background scene is selected for backdrop blur.
+    // Layered translucent glass: cool neutral tint, soft reflections and a fine
+    // refractive edge instead of an opaque blue panel.
     const QRectF plateRect(24, 24, 1152, 772);
     QPainterPath platePath;
     platePath.addRoundedRect(plateRect, 72, 72);
-    QLinearGradient plateGradient(plateRect.topLeft(), plateRect.bottomRight());
-    plateGradient.setColorAt(0.0, QColor(225, 239, 255, 62));
-    plateGradient.setColorAt(0.48, QColor(26, 52, 88, 128));
-    plateGradient.setColorAt(1.0, QColor(10, 22, 42, 164));
-    p.fillPath(platePath, plateGradient);
+
+    QPainterPath shadowPath;
+    shadowPath.addRoundedRect(plateRect.translated(0, 9), 74, 74);
+    p.fillPath(shadowPath, QColor(2, 8, 22, 34));
+
+    QLinearGradient glassBase(plateRect.topLeft(), plateRect.bottomRight());
+    glassBase.setColorAt(0.00, QColor(246, 251, 255, 82));
+    glassBase.setColorAt(0.20, QColor(219, 234, 250, 54));
+    glassBase.setColorAt(0.58, QColor(151, 177, 207, 36));
+    glassBase.setColorAt(1.00, QColor(226, 239, 252, 61));
+    p.fillPath(platePath, glassBase);
+
+    QRadialGradient upperLight(QPointF(300, 60), 720);
+    upperLight.setColorAt(0.00, QColor(255, 255, 255, 88));
+    upperLight.setColorAt(0.36, QColor(239, 248, 255, 30));
+    upperLight.setColorAt(1.00, QColor(255, 255, 255, 0));
+    p.fillPath(platePath, upperLight);
+
+    QRadialGradient lowerRefraction(QPointF(1030, 740), 520);
+    lowerRefraction.setColorAt(0.00, QColor(172, 216, 255, 55));
+    lowerRefraction.setColorAt(1.00, QColor(172, 216, 255, 0));
+    p.fillPath(platePath, lowerRefraction);
+
+    QPainterPath innerPath;
+    innerPath.addRoundedRect(plateRect.adjusted(3, 3, -3, -3), 68, 68);
     p.setBrush(Qt::NoBrush);
-    p.setPen(QPen(QColor(255, 255, 255, 112), 2.0));
+    p.setPen(QPen(QColor(255, 255, 255, 148), 2.0));
     p.drawPath(platePath);
-    QLinearGradient topReflection(plateRect.topLeft(), plateRect.topRight());
-    topReflection.setColorAt(0.0, QColor(255, 255, 255, 0));
-    topReflection.setColorAt(0.22, QColor(255, 255, 255, 76));
-    topReflection.setColorAt(0.78, QColor(255, 255, 255, 76));
-    topReflection.setColorAt(1.0, QColor(255, 255, 255, 0));
-    p.setPen(QPen(QBrush(topReflection), 3.0));
-    p.drawLine(QPointF(110, 42), QPointF(1090, 42));
+    p.setPen(QPen(QColor(255, 255, 255, 48), 1.0));
+    p.drawPath(innerPath);
+
+    // A broad curved reflection gives the top edge the soft liquid-glass sheen.
+    QPainterPath reflection;
+    reflection.moveTo(105, 42);
+    reflection.cubicTo(260, 8, 540, 30, 740, 46);
+    reflection.cubicTo(920, 61, 1040, 55, 1090, 74);
+    QLinearGradient reflectionGradient(105, 24, 1090, 90);
+    reflectionGradient.setColorAt(0.0, QColor(255, 255, 255, 0));
+    reflectionGradient.setColorAt(0.22, QColor(255, 255, 255, 105));
+    reflectionGradient.setColorAt(0.58, QColor(255, 255, 255, 38));
+    reflectionGradient.setColorAt(1.0, QColor(255, 255, 255, 0));
+    p.setPen(QPen(QBrush(reflectionGradient), 3.0, Qt::SolidLine, Qt::RoundCap));
+    p.drawPath(reflection);
+
+    // The visualizer sits in its own shallow glass capsule; the animated bars
+    // are composited by the GPU shader from the live Windows output meter.
+    const QRectF waveCapsule(78, 342, 1044, 116);
+    QPainterPath wavePath;
+    wavePath.addRoundedRect(waveCapsule, 39, 39);
+    QLinearGradient waveGlass(waveCapsule.topLeft(), waveCapsule.bottomLeft());
+    waveGlass.setColorAt(0.0, QColor(255, 255, 255, 22));
+    waveGlass.setColorAt(0.5, QColor(228, 241, 255, 12));
+    waveGlass.setColorAt(1.0, QColor(255, 255, 255, 24));
+    p.fillPath(wavePath, waveGlass);
+    p.setPen(QPen(QColor(255, 255, 255, 42), 1.2));
+    p.setBrush(Qt::NoBrush);
+    p.drawPath(wavePath);
+    p.setPen(QPen(QColor(255, 255, 255, 28), 1.0));
+    p.drawLine(QPointF(112, 400), QPointF(1088, 400));
 
     const QRectF coverRect(82, 104, 248, 248);
     const QImage cover = cropSquare(state.cover, 248);
@@ -203,21 +250,28 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
     p.setClipPath(coverPath);
     if (!cover.isNull()) {
         p.drawImage(coverRect, cover);
+        QLinearGradient coverSheen(coverRect.topLeft(), coverRect.bottomLeft());
+        coverSheen.setColorAt(0.0, QColor(255, 255, 255, 42));
+        coverSheen.setColorAt(0.42, QColor(255, 255, 255, 0));
+        coverSheen.setColorAt(1.0, QColor(3, 12, 24, 48));
+        p.fillRect(coverRect, coverSheen);
     } else {
         QLinearGradient placeholder(coverRect.topLeft(), coverRect.bottomRight());
-        placeholder.setColorAt(0.0, QColor(19, 72, 157, 240));
-        placeholder.setColorAt(1.0, QColor(90, 190, 246, 225));
+        placeholder.setColorAt(0.0, QColor(190, 218, 247, 205));
+        placeholder.setColorAt(1.0, QColor(86, 126, 173, 165));
         p.fillRect(coverRect, placeholder);
-        p.setPen(QColor(255, 255, 255, 215));
+        p.setPen(QColor(255, 255, 255, 235));
         QFont noteFont(QStringLiteral("Segoe UI Symbol"), 88, QFont::DemiBold);
         p.setFont(noteFont);
         p.drawText(coverRect, Qt::AlignCenter, QString::fromUtf8("♫"));
     }
     p.restore();
 
-    p.setPen(QPen(QColor(255, 255, 255, 95), 1.5));
+    p.setPen(QPen(QColor(255, 255, 255, 175), 2.0));
     p.setBrush(Qt::NoBrush);
     p.drawPath(coverPath);
+    p.setPen(QPen(QColor(255, 255, 255, 42), 1.0));
+    p.drawRoundedRect(coverRect.adjusted(3, 3, -3, -3), 36, 36);
 
     const QString title = state.title.trimmed().isEmpty()
         ? (state.playing ? QStringLiteral("Яндекс Музыка")
@@ -230,52 +284,76 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
 
     QFont titleFont(QStringLiteral("Segoe UI"), 43, QFont::DemiBold);
     p.setFont(titleFont);
-    p.setPen(QColor(255, 255, 255, 250));
+    p.setPen(QColor(255, 255, 255, 252));
     const QFontMetrics titleMetrics(titleFont);
     p.drawText(QRectF(390, 105, 735, 76), Qt::AlignLeft | Qt::AlignVCenter,
                titleMetrics.elidedText(title, Qt::ElideRight, 730));
 
     QFont artistFont(QStringLiteral("Segoe UI"), 31, QFont::Normal);
     p.setFont(artistFont);
-    p.setPen(QColor(242, 248, 255, 226));
+    p.setPen(QColor(246, 250, 255, 226));
     const QFontMetrics artistMetrics(artistFont);
     p.drawText(QRectF(392, 174, 725, 58), Qt::AlignLeft | Qt::AlignVCenter,
                artistMetrics.elidedText(artist, Qt::ElideRight, 720));
+
+    QFont albumFont(QStringLiteral("Segoe UI"), 19, QFont::Normal);
+    p.setFont(albumFont);
+    p.setPen(QColor(239, 246, 255, 176));
+    const QString album = state.album.trimmed().isEmpty()
+        ? QStringLiteral("NOW PLAYING")
+        : state.album;
+    p.drawText(QRectF(394, 244, 720, 34), Qt::AlignLeft | Qt::AlignVCenter,
+               QFontMetrics(albumFont).elidedText(album, Qt::ElideRight, 710));
 
     const double duration = std::max(0.0, state.duration);
     const double position = duration > 0.0 ? std::clamp(state.position, 0.0, duration) : 0.0;
     const double progress = duration > 0.0 ? position / duration : 0.0;
 
-    QFont timeFont(QStringLiteral("Segoe UI"), 23, QFont::Normal);
+    QFont timeFont(QStringLiteral("Segoe UI"), 22, QFont::Normal);
     p.setFont(timeFont);
-    p.setPen(QColor(255, 255, 255, 235));
+    p.setPen(QColor(255, 255, 255, 225));
     p.drawText(QRectF(105, 505, 170, 36), Qt::AlignLeft | Qt::AlignVCenter,
                formatTime(position));
     p.drawText(QRectF(925, 505, 170, 36), Qt::AlignRight | Qt::AlignVCenter,
                QStringLiteral("-") + formatTime(std::max(0.0, duration - position)));
 
-    const QRectF bar(105, 565, 990, 9);
+    const QRectF progressTrack(105, 565, 990, 8);
     p.setPen(Qt::NoPen);
-    p.setBrush(QColor(235, 246, 255, 185));
-    p.drawRoundedRect(bar, 5, 5);
-    QRectF filled = bar;
-    filled.setWidth(bar.width() * progress);
-    p.setBrush(QColor(255, 255, 255, 245));
-    if (filled.width() > 1.0)
-        p.drawRoundedRect(filled, 5, 5);
+    p.setBrush(QColor(255, 255, 255, 92));
+    p.drawRoundedRect(progressTrack, 4, 4);
+    QRectF progressFill = progressTrack;
+    progressFill.setWidth(progressTrack.width() * progress);
+    QLinearGradient progressGradient(progressFill.topLeft(), progressFill.bottomRight());
+    progressGradient.setColorAt(0.0, QColor(255, 255, 255, 245));
+    progressGradient.setColorAt(1.0, QColor(204, 230, 255, 235));
+    p.setBrush(progressGradient);
+    if (progressFill.width() > 1.0)
+        p.drawRoundedRect(progressFill, 4, 4);
 
-    const QPointF knob(bar.left() + bar.width() * progress, bar.center().y());
+    const QPointF knob(progressTrack.left() + progressTrack.width() * progress,
+                       progressTrack.center().y());
+    p.setBrush(QColor(255, 255, 255, 65));
+    p.drawEllipse(knob, 15, 15);
     p.setBrush(QColor(255, 255, 255, 250));
-    p.drawEllipse(knob, 9.5, 9.5);
+    p.drawEllipse(knob, 7.5, 7.5);
 
-    const QPointF centers[3] = {QPointF(505, 690), QPointF(620, 690), QPointF(735, 690)};
+    const QPointF centers[3] = {
+        QPointF(505, 690), QPointF(620, 690), QPointF(735, 690)
+    };
     for (int i = 0; i < 3; ++i) {
-        if (hoverButton == i) {
-            p.setPen(Qt::NoPen);
-            p.setBrush(QColor(255, 255, 255, 48));
-            p.drawEllipse(centers[i], 45, 45);
-        }
+        const bool hovered = hoverButton == i;
+        QRadialGradient buttonGlass(centers[i] - QPointF(12, 17), 66);
+        buttonGlass.setColorAt(0.0, QColor(255, 255, 255, hovered ? 118 : 76));
+        buttonGlass.setColorAt(0.6, QColor(234, 244, 255, hovered ? 62 : 35));
+        buttonGlass.setColorAt(1.0, QColor(222, 239, 255, hovered ? 34 : 17));
+        p.setPen(QPen(QColor(255, 255, 255, hovered ? 170 : 105), 1.6));
+        p.setBrush(buttonGlass);
+        p.drawEllipse(centers[i], hovered ? 48 : 43, hovered ? 48 : 43);
+        p.setPen(QPen(QColor(255, 255, 255, 45), 1.0));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(centers[i], 39, 39);
     }
+
     drawPrevious(p, centers[0]);
     drawPause(p, centers[1]);
     drawNext(p, centers[2]);
@@ -643,6 +721,8 @@ void *filterCreate(obs_data_t *settings, obs_source_t *source)
     }
 
     data->overlay = drawPlayerCard(data->state, -1);
+    data->audioMeter = std::make_unique<AudioMeter>();
+    data->audioMeter->start();
     data->worker = std::thread(mediaWorker, data);
     return data;
 }
@@ -655,6 +735,8 @@ void filterDestroy(void *opaque)
 
     data->stopping.store(true);
     data->wake.notify_one();
+    if (data->audioMeter)
+        data->audioMeter->stop();
     if (data->worker.joinable())
         data->worker.join();
 
@@ -832,7 +914,7 @@ uint32_t filterGetHeight(void *opaque)
 
 void drawStandaloneTexture(FilterData *data, uint32_t frameWidth, uint32_t frameHeight,
                             double left, double top, double width, double height,
-                            float opacity)
+                            float opacity, float audioLevel, float wavePhase)
 {
     if (!data || !data->widgetTexture || frameWidth == 0 || frameHeight == 0)
         return;
@@ -850,6 +932,9 @@ void drawStandaloneTexture(FilterData *data, uint32_t frameWidth, uint32_t frame
         gs_effect_set_vec4(gs_effect_get_param_by_name(g_effect, "playerRect"), &rect);
         gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "opacity"),
                             std::clamp(opacity, 0.0f, 1.0f));
+        gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "audioLevel"),
+                            std::clamp(audioLevel, 0.0f, 1.0f));
+        gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "wavePhase"), wavePhase);
 
         // OBS_SOURCE_CUSTOM_DRAW guarantees that no outer default-effect
         // technique is active, so this pass is not nested inside OBS's pass.
@@ -950,6 +1035,11 @@ void filterRender(void *opaque, gs_effect_t *)
 
     if (renderOpacity <= 0.001f)
         return;
+
+    const float audioLevel = data->audioMeter ? data->audioMeter->level() : 0.0f;
+    const float wavePhase = static_cast<float>(
+        std::fmod(std::chrono::duration<double>(
+            std::chrono::steady_clock::now().time_since_epoch()).count(), 1000.0));
 
     obs_source_t *background = nullptr;
     QImage overlay;
@@ -1078,7 +1168,8 @@ void filterRender(void *opaque, gs_effect_t *)
         // Use OBS's standard texture drawing path for the normal card. This
         // keeps the UI visible even if the optional custom blur effect fails.
         drawStandaloneTexture(data, frameWidth, frameHeight,
-                              left, top, cardWidth, cardHeight, renderOpacity);
+                              left, top, cardWidth, cardHeight, renderOpacity,
+                              audioLevel, wavePhase);
         if (background)
             obs_source_release(background);
         return;
@@ -1088,7 +1179,8 @@ void filterRender(void *opaque, gs_effect_t *)
     if (!backgroundTexture) {
         obs_source_release(background);
         drawStandaloneTexture(data, frameWidth, frameHeight,
-                              left, top, cardWidth, cardHeight, renderOpacity);
+                              left, top, cardWidth, cardHeight, renderOpacity,
+                              audioLevel, wavePhase);
         return;
     }
 
@@ -1110,6 +1202,8 @@ void filterRender(void *opaque, gs_effect_t *)
     gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "blurPixels"),
                         20.0f * static_cast<float>(blurStrength) / 100.0f);
     gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "opacity"), renderOpacity);
+    gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "audioLevel"), audioLevel);
+    gs_effect_set_float(gs_effect_get_param_by_name(g_effect, "wavePhase"), wavePhase);
 
     while (gs_effect_loop(g_effect, "Draw"))
         gs_draw_sprite(backgroundTexture, 0, frameWidth, frameHeight);
