@@ -54,5 +54,5 @@ void obs_module_unload(void) {
     obs_frontend_remove_event_callback(frontendEvent, nullptr);
     obs_frontend_remove_dock("local-correction-editor");
     editor = nullptr;
-    obs_log(LOG_INFO, "[LocalCorrection] Module unloaded.");
+    blog(LOG_INFO, "[LocalCorrection] Module unloaded.");
 }
