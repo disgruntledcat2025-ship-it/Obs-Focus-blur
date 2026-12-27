@@ -49,13 +49,12 @@ using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionP
 
 constexpr int kLogicalImageWidth = 1200;
 constexpr int kLogicalImageHeight = 820;
-constexpr int kRenderScale = 2;
-constexpr int kImageWidth = kLogicalImageWidth * kRenderScale;
-constexpr int kImageHeight = kLogicalImageHeight * kRenderScale;
+constexpr int kImageWidth = kLogicalImageWidth;
+constexpr int kImageHeight = kLogicalImageHeight;
 constexpr int kLogicalWaveWidth = 1044;
 constexpr int kLogicalWaveHeight = 116;
-constexpr int kWaveWidth = kLogicalWaveWidth * kRenderScale;
-constexpr int kWaveHeight = kLogicalWaveHeight * kRenderScale;
+constexpr int kWaveWidth = kLogicalWaveWidth;
+constexpr int kWaveHeight = kLogicalWaveHeight;
 
 enum class PlayerCommand {
     Previous,
@@ -112,7 +111,11 @@ struct FilterData {
     uint32_t frameHeight = 1080;
 
     gs_texture_t *widgetTexture = nullptr;
+    uint32_t widgetTextureWidth = 0;
+    uint32_t widgetTextureHeight = 0;
     gs_texture_t *waveTexture = nullptr;
+    uint32_t waveTextureWidth = 0;
+    uint32_t waveTextureHeight = 0;
     std::chrono::steady_clock::time_point lastWaveTextureUpdate{};
     uint64_t uploadedRevision = 0;
     float opacity = 0.0f;
@@ -177,16 +180,23 @@ void drawPause(QPainter &p, const QPointF &center)
     p.drawRoundedRect(QRectF(center.x() + 5, center.y() - 21, 10, 42), 3, 3);
 }
 
-QImage drawPlayerCard(const PlayerState &state, int hoverButton)
+QImage drawPlayerCard(const PlayerState &state, int hoverButton,
+                      uint32_t targetWidth, uint32_t targetHeight)
 {
-    QImage image(kImageWidth, kImageHeight, QImage::Format_RGBA8888);
+    targetWidth = std::max<uint32_t>(1, targetWidth);
+    targetHeight = std::max<uint32_t>(1, targetHeight);
+
+    QImage image(static_cast<int>(targetWidth), static_cast<int>(targetHeight),
+                 QImage::Format_RGBA8888);
     image.fill(Qt::transparent);
 
     QPainter p(&image);
     p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing |
                      QPainter::SmoothPixmapTransform, true);
-    // Geometry and typography are vector-rendered at twice the target resolution.
-    p.scale(kRenderScale, kRenderScale);
+    // Rasterize paths and glyphs directly at the final OBS source dimensions.
+    const double scaleX = static_cast<double>(targetWidth) / kLogicalImageWidth;
+    const double scaleY = static_cast<double>(targetHeight) / kLogicalImageHeight;
+    p.scale(scaleX, scaleY);
 
     // Layered translucent glass: cool neutral tint, soft reflections and a fine
     // refractive edge instead of an opaque blue panel.
@@ -254,7 +264,8 @@ QImage drawPlayerCard(const PlayerState &state, int hoverButton)
     p.drawLine(QPointF(112, 438), QPointF(1088, 438));
 
     const QRectF coverRect(82, 104, 248, 248);
-    const QImage cover = cropSquare(state.cover, 248);
+    const int coverPixelSize = std::max(1, static_cast<int>(std::lround(248.0 * scaleX)));
+    const QImage cover = cropSquare(state.cover, coverPixelSize);
     QPainterPath coverPath;
     coverPath.addRoundedRect(coverRect, 39, 39);
     p.save();
@@ -461,16 +472,9 @@ GlobalSystemMediaTransportControlsSession chooseSession(
 
 void setFrame(FilterData *data, const PlayerState &state)
 {
-    int hover = -1;
-    {
-        std::lock_guard<std::mutex> lock(data->mutex);
-        hover = data->hoveredButton;
-    }
-    QImage frame = drawPlayerCard(state, hover);
     {
         std::lock_guard<std::mutex> lock(data->mutex);
         data->state = state;
-        data->overlay = std::move(frame);
         ++data->overlayRevision;
         // Playback state is authoritative. Metadata may arrive a little later;
         // do not hide the entire card just because title/artist are still empty.
@@ -480,19 +484,10 @@ void setFrame(FilterData *data, const PlayerState &state)
 
 void redrawForHover(FilterData *data)
 {
-    PlayerState snapshot;
-    int hover = -1;
-    {
-        std::lock_guard<std::mutex> lock(data->mutex);
-        snapshot = data->state;
-        hover = data->hoveredButton;
-    }
-    QImage frame = drawPlayerCard(snapshot, hover);
-    {
-        std::lock_guard<std::mutex> lock(data->mutex);
-        data->overlay = std::move(frame);
-        ++data->overlayRevision;
-    }
+    if (!data)
+        return;
+    std::lock_guard<std::mutex> lock(data->mutex);
+    ++data->overlayRevision;
 }
 
 void executeCommand(const GlobalSystemMediaTransportControlsSession &session,
@@ -691,7 +686,7 @@ int hitTestButton(FilterData *data, int x, int y)
     }
 
     const double cardWidth = static_cast<double>(frameWidth) * widthPercent / 100.0;
-    const double cardHeight = cardWidth * static_cast<double>(kImageHeight) / kImageWidth;
+    const double cardHeight = cardWidth * static_cast<double>(kLogicalImageHeight) / kLogicalImageWidth;
     const double left = std::min<double>(frameWidth - cardWidth,
         static_cast<double>(frameWidth) * xPercent / 100.0);
     const double top = std::min<double>(frameHeight - cardHeight,
@@ -736,7 +731,6 @@ void *filterCreate(obs_data_t *settings, obs_source_t *source)
             obs_source_release(candidate);
     }
 
-    data->overlay = drawPlayerCard(data->state, -1);
     data->audioMeter = std::make_unique<AudioMeter>();
     data->audioMeter->start();
     data->worker = std::thread(mediaWorker, data);
@@ -760,9 +754,13 @@ void filterDestroy(void *opaque)
     if (data->widgetTexture)
         gs_texture_destroy(data->widgetTexture);
     data->widgetTexture = nullptr;
+    data->widgetTextureWidth = 0;
+    data->widgetTextureHeight = 0;
     if (data->waveTexture)
         gs_texture_destroy(data->waveTexture);
     data->waveTexture = nullptr;
+    data->waveTextureWidth = 0;
+    data->waveTextureHeight = 0;
     if (data->backgroundRender)
         gs_texrender_destroy(data->backgroundRender);
     data->backgroundRender = nullptr;
@@ -935,14 +933,19 @@ uint32_t filterGetHeight(void *opaque)
     return data->backgroundScene ? std::max(1u, obs_source_get_height(data->backgroundScene)) : 1080u;
 }
 
-QImage drawWaveformImage(float audioLevel, float phase, float opacity)
+QImage drawWaveformImage(float audioLevel, float phase, float opacity,
+                          uint32_t targetWidth, uint32_t targetHeight)
 {
-    QImage image(kWaveWidth, kWaveHeight, QImage::Format_RGBA8888);
+    targetWidth = std::max<uint32_t>(1, targetWidth);
+    targetHeight = std::max<uint32_t>(1, targetHeight);
+    QImage image(static_cast<int>(targetWidth), static_cast<int>(targetHeight),
+                 QImage::Format_RGBA8888);
     image.fill(Qt::transparent);
 
     QPainter painter(&image);
     painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform, true);
-    painter.scale(kRenderScale, kRenderScale);
+    painter.scale(static_cast<double>(targetWidth) / kLogicalWaveWidth,
+                  static_cast<double>(targetHeight) / kLogicalWaveHeight);
     painter.setPen(Qt::NoPen);
 
     const float energy = std::clamp(audioLevel, 0.0f, 1.0f);
@@ -1014,10 +1017,11 @@ void drawStandaloneTexture(FilterData *data, uint32_t frameWidth, uint32_t frame
 
     gs_matrix_push();
     gs_matrix_translate3f(static_cast<float>(left), static_cast<float>(top), 0.0f);
-    gs_matrix_scale3f(static_cast<float>(width / kImageWidth),
-                      static_cast<float>(height / kImageHeight), 1.0f);
+    gs_matrix_scale3f(static_cast<float>(width / data->widgetTextureWidth),
+                      static_cast<float>(height / data->widgetTextureHeight), 1.0f);
     while (gs_effect_loop(baseEffect, "Draw"))
-        gs_draw_sprite(data->widgetTexture, 0, kImageWidth, kImageHeight);
+        gs_draw_sprite(data->widgetTexture, 0,
+                       data->widgetTextureWidth, data->widgetTextureHeight);
     gs_matrix_pop();
 }
 
@@ -1043,10 +1047,11 @@ void drawWaveTexture(FilterData *data, double cardLeft, double cardTop,
 
     gs_matrix_push();
     gs_matrix_translate3f(static_cast<float>(left), static_cast<float>(top), 0.0f);
-    gs_matrix_scale3f(static_cast<float>(width / kWaveWidth),
-                      static_cast<float>(height / kWaveHeight), 1.0f);
+    gs_matrix_scale3f(static_cast<float>(width / data->waveTextureWidth),
+                      static_cast<float>(height / data->waveTextureHeight), 1.0f);
     while (gs_effect_loop(effect, "Draw"))
-        gs_draw_sprite(data->waveTexture, 0, kWaveWidth, kWaveHeight);
+        gs_draw_sprite(data->waveTexture, 0,
+                       data->waveTextureWidth, data->waveTextureHeight);
     gs_matrix_pop();
 }
 
@@ -1131,16 +1136,18 @@ void filterRender(void *opaque, gs_effect_t *)
             std::chrono::steady_clock::now().time_since_epoch()).count(), 1000.0));
 
     obs_source_t *background = nullptr;
-    QImage overlay;
+    PlayerState renderState;
+    int hoverButton = -1;
     uint64_t revision = 0;
     uint32_t frameWidth = 1920, frameHeight = 1080;
-    int xPercent = 5, yPercent = 5, widthPercent = 47, blurStrength = 82;
+    int xPercent = 5, yPercent = 5, widthPercent = 50, blurStrength = 82;
 
     {
         std::lock_guard<std::mutex> lock(data->mutex);
         if (data->backgroundScene)
             background = obs_source_get_ref(data->backgroundScene);
-        overlay = data->overlay;
+        renderState = data->state;
+        hoverButton = data->hoveredButton;
         revision = data->overlayRevision;
         xPercent = data->xPercent;
         yPercent = data->yPercent;
@@ -1217,7 +1224,7 @@ void filterRender(void *opaque, gs_effect_t *)
         }
     }
 
-    if (frameWidth == 0 || frameHeight == 0 || overlay.isNull()) {
+    if (frameWidth == 0 || frameHeight == 0) {
         if (background)
             obs_source_release(background);
         return;
@@ -1229,41 +1236,67 @@ void filterRender(void *opaque, gs_effect_t *)
         data->frameHeight = frameHeight;
     }
 
-    if (!data->widgetTexture) {
-        data->widgetTexture = gs_texture_create(kImageWidth, kImageHeight, GS_RGBA, 1, nullptr, GS_DYNAMIC);
+    const double cardWidth = static_cast<double>(frameWidth) * widthPercent / 100.0;
+    const double cardHeight = cardWidth * static_cast<double>(kLogicalImageHeight) / kLogicalImageWidth;
+    const uint32_t targetCardWidth = std::clamp<uint32_t>(
+        static_cast<uint32_t>(std::max(1.0, std::round(cardWidth))), 1u, 8192u);
+    const uint32_t targetCardHeight = std::clamp<uint32_t>(
+        static_cast<uint32_t>(std::max(1.0, std::round(cardHeight))), 1u, 8192u);
+    const uint32_t targetWaveWidth = std::max<uint32_t>(1,
+        static_cast<uint32_t>(std::lround(cardWidth * kLogicalWaveWidth / kLogicalImageWidth)));
+    const uint32_t targetWaveHeight = std::max<uint32_t>(1,
+        static_cast<uint32_t>(std::lround(cardHeight * kLogicalWaveHeight / kLogicalImageHeight)));
+
+    const bool cardSizeChanged =
+        targetCardWidth != data->widgetTextureWidth ||
+        targetCardHeight != data->widgetTextureHeight;
+    if (!data->widgetTexture || cardSizeChanged) {
+        if (data->widgetTexture)
+            gs_texture_destroy(data->widgetTexture);
+        data->widgetTexture = gs_texture_create(targetCardWidth, targetCardHeight,
+                                                 GS_RGBA, 1, nullptr, GS_DYNAMIC);
+        data->widgetTextureWidth = data->widgetTexture ? targetCardWidth : 0;
+        data->widgetTextureHeight = data->widgetTexture ? targetCardHeight : 0;
         data->uploadedRevision = 0;
     }
 
-    if (!data->waveTexture) {
-        data->waveTexture = gs_texture_create(kWaveWidth, kWaveHeight, GS_RGBA, 1, nullptr, GS_DYNAMIC);
+    const bool waveSizeChanged =
+        targetWaveWidth != data->waveTextureWidth ||
+        targetWaveHeight != data->waveTextureHeight;
+    if (!data->waveTexture || waveSizeChanged) {
+        if (data->waveTexture)
+            gs_texture_destroy(data->waveTexture);
+        data->waveTexture = gs_texture_create(targetWaveWidth, targetWaveHeight,
+                                               GS_RGBA, 1, nullptr, GS_DYNAMIC);
+        data->waveTextureWidth = data->waveTexture ? targetWaveWidth : 0;
+        data->waveTextureHeight = data->waveTexture ? targetWaveHeight : 0;
         data->lastWaveTextureUpdate = std::chrono::steady_clock::time_point{};
     }
 
-    if (data->waveTexture) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now - data->lastWaveTextureUpdate >= 33ms) {
-            const QImage waveImage = drawWaveformImage(audioLevel, wavePhase, renderOpacity);
-            const QImage waveRgba = waveImage.convertToFormat(QImage::Format_RGBA8888);
-            gs_texture_set_image(data->waveTexture, waveRgba.constBits(),
-                static_cast<uint32_t>(waveRgba.bytesPerLine()), false);
-            data->lastWaveTextureUpdate = now;
-        }
-    }
-    if (!data->widgetTexture) {
+    if (!data->widgetTexture || !data->waveTexture) {
         if (background)
             obs_source_release(background);
         return;
     }
 
-    if (revision != data->uploadedRevision) {
-        const QImage rgba = overlay.convertToFormat(QImage::Format_RGBA8888);
+    if (revision != data->uploadedRevision || cardSizeChanged) {
+        const QImage cardImage = drawPlayerCard(renderState, hoverButton,
+                                                targetCardWidth, targetCardHeight);
+        const QImage rgba = cardImage.convertToFormat(QImage::Format_RGBA8888);
         gs_texture_set_image(data->widgetTexture, rgba.constBits(),
             static_cast<uint32_t>(rgba.bytesPerLine()), false);
         data->uploadedRevision = revision;
     }
 
-    const double cardWidth = static_cast<double>(frameWidth) * widthPercent / 100.0;
-    const double cardHeight = cardWidth * static_cast<double>(kImageHeight) / kImageWidth;
+    const auto now = std::chrono::steady_clock::now();
+    if (waveSizeChanged || now - data->lastWaveTextureUpdate >= 33ms) {
+        const QImage waveImage = drawWaveformImage(audioLevel, wavePhase, renderOpacity,
+                                                   targetWaveWidth, targetWaveHeight);
+        const QImage waveRgba = waveImage.convertToFormat(QImage::Format_RGBA8888);
+        gs_texture_set_image(data->waveTexture, waveRgba.constBits(),
+            static_cast<uint32_t>(waveRgba.bytesPerLine()), false);
+        data->lastWaveTextureUpdate = now;
+    }
     const double left = std::clamp(static_cast<double>(frameWidth) * xPercent / 100.0,
                                    0.0, std::max(0.0, static_cast<double>(frameWidth) - cardWidth));
     const double top = std::clamp(static_cast<double>(frameHeight) * yPercent / 100.0,
