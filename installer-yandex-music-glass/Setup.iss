@@ -31,9 +31,9 @@ ChangesEnvironment=no
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [Messages]
-russian.WelcomeLabel2=Этот мастер установит Yandex Music Glass Player для OBS Studio.%n%nПеред установкой полностью закрой OBS Studio.%n%nПлагин читает медиаданные из Windows Media Session и не запрашивает пароль Яндекс ID.
+russian.WelcomeLabel2=Этот мастер установит интерактивный Yandex Music Glass Player для OBS Studio.%n%nПеред установкой полностью закрой OBS Studio.%n%nПлагин читает медиаданные из Windows Media Session, не запрашивает пароль Яндекс ID и добавляется как интерактивный источник сцены.
 russian.FinishedHeadingLabel=Yandex Music Glass Player установлен
-russian.FinishedLabel=Установка завершена.%n%nЗапусти OBS Studio, выбери сцену → Фильтры → «+» → Эффектные фильтры → Yandex Music Glass Player.%n%nДля нажатия кнопок открой «Взаимодействовать» у сцены.
+russian.FinishedLabel=Установка завершена.%n%nСоздай выходную сцену, добавь в неё исходную сцену как фон, затем добавь источник Yandex Music Glass Player поверх неё.%n%nВ свойствах плеера выбери фоновую сцену. Для нажатия кнопок открой «Взаимодействовать» у источника плеера.
 
 [Code]
 var
